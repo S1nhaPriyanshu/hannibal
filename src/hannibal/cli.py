@@ -531,6 +531,21 @@ def _cmd_ui(args: argparse.Namespace) -> int:
 
     from hannibal.web import create_web_app
 
+    use_desktop = not args.browser and not args.no_open
+    if use_desktop:
+        try:
+            import webview  # noqa: F401
+
+            from hannibal.desktop import launch_desktop_window
+
+            launch_desktop_window(host=args.host, port=args.port)
+            return 0
+        except ImportError:
+            console.print(
+                "[yellow]Tip:[/yellow] Install 'hannibal-moe[desktop]' for a standalone "
+                "desktop window; falling back to browser."
+            )
+
     url = f"http://{args.host}:{args.port}"
     if not args.no_open:
         webbrowser.open(url)
@@ -647,6 +662,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     p_ui.add_argument("--port", type=int, default=8080, help="Bind port (default: 8080)")
     p_ui.add_argument("--no-open", action="store_true", help="Do not open browser automatically")
+    p_ui.add_argument("--browser", action="store_true", help="Force opening in a browser tab")
 
     return parser
 
