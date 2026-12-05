@@ -1,9 +1,12 @@
 # Changelog
 
 ## v0.1.0 (2026-12-05)
-- **Phase 1**: Cross-platform hardware & RAM bandwidth probe; binary GGUF v2/v3 + HTTP `Range` reader; architecture-generic geometry & KV/state math (GQA, SWA, `K=V`, MLA, DeltaNet/SSM).
-- **Phase 2**: Multi-strategy hybrid MoE solver (`-ncmoe` vs `--moe-cache-mib`), multi-GPU `--tensor-split`, `1024 MiB` VRAM safety margin, host-RAM thrash gate, and quant step-down advisor.
-- **Phase 3**: Zero-`sudo` `llama.cpp` runtime downloader, single-slot `LlamaSupervisor` (`PR_SET_PDEATHSIG`, P-core pinning, `majflt/s` thrash guard), hot-swap OpenAI + Anthropic proxy, universal reasoning parser, and stdio MCP server.
-- **Phase 4**: Closed-loop `llama-bench` auto-tuner and hardware-fingerprinted `profiles.json` store.
-- **Phase 5**: Interactive Svelte 5 Visual Shelf Web UI bundled inside the Python wheel (`hannibal ui`).
-- **Phase 6**: PEP 639 packaging (`hannibal-moe`), GitHub Actions CI/release workflows, and documentation.
+Initial public release of **Hannibal (`hannibal-moe`)**.
+
+- **GGUF Inspection**: Binary GGUF v2/v3 header & tensor-table reader supporting local files, split shards, and remote Hugging Face repositories via HTTP `Range` requests with ETag caching.
+- **KV & State Math**: Exact per-layer calculation for standard GQA, Sliding Window Attention (SWA), `K=V` global layers, Multi-head Latent Attention (MLA), and DeltaNet/SSM recurrent states.
+- **Hardware Probe**: Cross-platform detection for NVIDIA, AMD, Vulkan, and Apple Metal GPUs, Intel/AMD hybrid P/E cores, ISA flags, NUMA topology, and a 200 ms host RAM bandwidth benchmark.
+- **Hybrid MoE Solver**: Evaluates `Full GPU`, `Layer Split (-ncmoe)`, `GPU LRU Cache (--moe-cache-mib)`, and `-ot` fallback with `1024 MiB` VRAM safety margins, host-RAM thrash gating, roofline `tok/s` estimation, and quant step-down advice.
+- **Runtime & Proxy**: Zero-`sudo` `llama.cpp` release downloader, single-slot `LlamaSupervisor` (`PR_SET_PDEATHSIG`, P-core pinning, `majflt/s` thrash guard), hot-swap OpenAI + Anthropic proxy, and universal reasoning-token parser.
+- **Auto-Tuner & MCP**: Closed-loop `llama-bench` tuner with hardware-fingerprinted `profiles.json` persistence and stdio MCP server.
+- **Desktop Studio**: Standalone `pywebview` / Qt6 desktop window (*The Brass Cartographer's Switchboard*) bundled inside the Python wheel.
