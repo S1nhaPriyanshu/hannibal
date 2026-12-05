@@ -1,4 +1,4 @@
-# Asset manifest for the Hannibal "Study & Shelf" GUI.
+# Asset manifest for the Hannibal "Brass Cartographer's Switchboard" GUI.
 
 [[asset]]
 id = "font-cormorant-garamond"
@@ -10,28 +10,10 @@ author = "Christian Thalmann (Catharsis Fonts)"
 source = "https://fonts.google.com/specimen/Cormorant+Garamond"
 
 [[asset]]
-id = "font-cormorant-garamond-italic"
-kind = "font"
-url = "https://raw.githubusercontent.com/google/fonts/main/ofl/cormorantgaramond/CormorantGaramond-Italic%5Bwght%5D.ttf"
-dest = "fonts/CormorantGaramond-Italic[wght].ttf"
-license = "OFL-1.1"
-author = "Christian Thalmann (Catharsis Fonts)"
-source = "https://fonts.google.com/specimen/Cormorant+Garamond"
-
-[[asset]]
 id = "font-eb-garamond"
 kind = "font"
 url = "https://raw.githubusercontent.com/google/fonts/main/ofl/ebgaramond/EBGaramond%5Bwght%5D.ttf"
 dest = "fonts/EBGaramond[wght].ttf"
-license = "OFL-1.1"
-author = "Georg Duffner, Octavio Pardo"
-source = "https://fonts.google.com/specimen/EB+Garamond"
-
-[[asset]]
-id = "font-eb-garamond-italic"
-kind = "font"
-url = "https://raw.githubusercontent.com/google/fonts/main/ofl/ebgaramond/EBGaramond-Italic%5Bwght%5D.ttf"
-dest = "fonts/EBGaramond-Italic[wght].ttf"
 license = "OFL-1.1"
 author = "Georg Duffner, Octavio Pardo"
 source = "https://fonts.google.com/specimen/EB+Garamond"
@@ -53,15 +35,6 @@ dest = "fonts/PixelifySans[wght].ttf"
 license = "OFL-1.1"
 author = "Stefie Justprince"
 source = "https://fonts.google.com/specimen/Pixelify+Sans"
-
-[[asset]]
-id = "font-special-elite"
-kind = "font"
-url = "https://raw.githubusercontent.com/google/fonts/main/apache/specialelite/SpecialElite-Regular.ttf"
-dest = "fonts/SpecialElite-Regular.ttf"
-license = "Apache-2.0"
-author = "Astigmatic"
-source = "https://fonts.google.com/specimen/Special+Elite"
 
 [[asset]]
 id = "icons-pixelarticons"
@@ -92,23 +65,3 @@ extract = ["*_Color.jpg"]
 license = "CC0-1.0"
 author = "ambientCG (Lennart Demes)"
 source = "https://ambientcg.com/view?id=Paper003"
-
-[[asset]]
-id = "tex-leather037"
-kind = "texture"
-url = "https://ambientcg.com/get?file=Leather037_1K-JPG.zip"
-dest = "textures/leather037"
-extract = ["*_Color.jpg"]
-license = "CC0-1.0"
-author = "ambientCG (Lennart Demes)"
-source = "https://ambientcg.com/view?id=Leather037"
-
-[[asset]]
-id = "tex-wood051"
-kind = "texture"
-url = "https://ambientcg.com/get?file=Wood051_1K-JPG.zip"
-dest = "textures/wood051"
-extract = ["*_Color.jpg"]
-license = "CC0-1.0"
-author = "ambientCG (Lennart Demes)"
-source = "https://ambientcg.com/view?id=Wood051"
