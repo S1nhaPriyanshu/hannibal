@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from hannibal.config import load_user_config
 from hannibal.paths import get_runtime_dir
 from hannibal.probe.models import RuntimeInfo
 
@@ -31,11 +32,12 @@ _CAPABILITY_FLAGS: dict[str, tuple[str, ...]] = {
 _RUNTIME_CACHE: tuple[tuple[str, int], RuntimeInfo] | None = None
 
 
-def _llama_env(server_path: Path) -> dict[str, str]:
+def _llama_env(server_path: Path, extra_lib_dirs: list[str] | None = None) -> dict[str, str]:
     env = os.environ.copy()
-    lib_dir = str(server_path.parent)
+    dirs = [str(server_path.parent), *(extra_lib_dirs or [])]
+    lib_dir = os.pathsep.join(d for d in dirs if d)
     prev = env.get("LD_LIBRARY_PATH", "")
-    env["LD_LIBRARY_PATH"] = f"{lib_dir}:{prev}" if prev else lib_dir
+    env["LD_LIBRARY_PATH"] = f"{lib_dir}{os.pathsep}{prev}" if prev else lib_dir
     return env
 
 
@@ -48,6 +50,12 @@ def _discover_server(explicit: str | None = None) -> Path | None:
     if env_path:
         p = Path(env_path).expanduser()
         return p if p.is_file() else None
+
+    cfg = load_user_config()
+    if cfg.llama_server_path:
+        p = Path(cfg.llama_server_path).expanduser()
+        if p.is_file():
+            return p
 
     rt_dir = get_runtime_dir()
     if rt_dir.exists():
@@ -75,7 +83,8 @@ def probe_runtime(llama_server: str | None = None) -> RuntimeInfo:
     if _RUNTIME_CACHE is not None and _RUNTIME_CACHE[0] == cache_key:
         return _RUNTIME_CACHE[1]
 
-    env = _llama_env(server)
+    cfg = load_user_config()
+    env = _llama_env(server, cfg.llama_lib_dirs)
     raw_flags: list[str] = []
     version: str | None = None
 

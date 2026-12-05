@@ -20,6 +20,10 @@
   let sfxMuted = $state(false);
   let probe = $state(null);
   let sourceTab = $state('ref');
+  let localModels = $state([]);
+  let selectedMmproj = $state(null);
+  let serverStatus = $state(null);
+  let launching = $state(false);
   let refInput = $state('unsloth/Qwen3-30B-A3B-GGUF');
   let quantInput = $state('');
   let scanDirInput = $state('');
@@ -75,12 +79,56 @@
 
   onMount(async () => {
     try {
-      const res = await fetch('/api/probe');
-      if (res.ok) probe = await res.json();
+      const [probeRes, localRes, statusRes] = await Promise.all([
+        fetch('/api/probe'),
+        fetch('/api/local-models'),
+        fetch('/api/status'),
+      ]);
+      if (probeRes.ok) probe = await probeRes.json();
+      if (localRes.ok) {
+        const ldata = await localRes.json();
+        localModels = ldata.models || [];
+        if (localModels.length > 0) sourceTab = 'local';
+      }
+      if (statusRes.ok) serverStatus = await statusRes.json();
     } catch (e) {
       errorMsg = String(e);
     }
   });
+
+  async function launchModel(cand) {
+    if (!cand) return;
+    playArcadeThump();
+    launching = true;
+    errorMsg = '';
+    try {
+      const res = await fetch('/api/launch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model_id: geometry?.display_name || refInput,
+          gguf_path: refInput,
+          mmproj_path: selectedMmproj,
+          cli_args: cand.cli_args,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Launch failed');
+      serverStatus = data;
+      playSuccessChime();
+    } catch (e) {
+      errorMsg = e.message || String(e);
+      playThrashBuzz();
+    } finally {
+      launching = false;
+    }
+  }
+
+  async function stopServer() {
+    playMechanicalClick();
+    const res = await fetch('/api/stop', { method: 'POST' });
+    if (res.ok) serverStatus = await res.json();
+  }
 
   async function scanLocalFolder() {
     if (!scanDirInput.trim()) return;
@@ -285,6 +333,17 @@
       <div class="row tabs">
         <button
           class="btn-keycap"
+          class:active={sourceTab === 'local'}
+          onclick={() => {
+            playMechanicalClick();
+            sourceTab = 'local';
+          }}
+        >
+          <img class="pixel-icon" src="/assets/icons/pixelarticons/server.svg" alt="" />
+          My Local Models ({localModels.length})
+        </button>
+        <button
+          class="btn-keycap"
           class:active={sourceTab === 'ref'}
           onclick={() => {
             playMechanicalClick();
@@ -307,7 +366,30 @@
         </button>
       </div>
 
-      {#if sourceTab === 'ref'}
+      {#if sourceTab === 'local'}
+        {#if localModels.length}
+          <div class="scan-list">
+            {#each localModels as m}
+              <button
+                class="btn-keycap scan-item"
+                onclick={() => {
+                  refInput = m.path;
+                  selectedMmproj = m.mmproj || null;
+                  quantInput = '';
+                  runInspectAndPlan('');
+                }}
+              >
+                <span>{m.alias}</span>
+                <small>{(m.size_bytes / 1024 ** 3).toFixed(2)} GiB {m.exists ? '' : '(missing)'}</small>
+              </button>
+            {/each}
+          </div>
+        {:else}
+          <p class="subtitle">
+            No local models configured yet. Register models with <code>hannibal config add-model</code> or use <strong>Scan Local Folder</strong>.
+          </p>
+        {/if}
+      {:else if sourceTab === 'ref'}
         <div class="row">
           <input
             class="grow"
@@ -494,10 +576,23 @@
 
           <div class="crt-strip cmd-box">
             <code>$ llama-server {cand.cli_args.join(' ')}</code>
-            <button class="btn-keycap" onclick={() => copyCmd(cand.cli_args)}>
-              <img class="pixel-icon" src="/assets/icons/pixelarticons/copy.svg" alt="" />
-              {copied ? 'Copied' : 'Copy'}
-            </button>
+            <div class="row">
+              <button class="btn-keycap" onclick={() => copyCmd(cand.cli_args)}>
+                <img class="pixel-icon" src="/assets/icons/pixelarticons/copy.svg" alt="" />
+                {copied ? 'Copied' : 'Copy'}
+              </button>
+              {#if refInput.endsWith('.gguf') || refInput.includes('/')}
+                {#if serverStatus?.running}
+                  <button class="btn-keycap" onclick={stopServer}>
+                    Stop (PID {serverStatus.pid})
+                  </button>
+                {:else}
+                  <button class="btn-arcade" onclick={() => launchModel(cand)} disabled={launching}>
+                    {launching ? 'Starting...' : 'Launch'}
+                  </button>
+                {/if}
+              {/if}
+            </div>
           </div>
 
           <h3>Dynamic {geometry.n_layers}-Layer Tactical Deck</h3>
@@ -556,7 +651,7 @@
   .between { justify-content: space-between; }
   .grow { flex: 1; min-width: 260px; }
   .short { width: 150px; }
-  input, select { background: var(--panel-recessed); color: var(--parchment); border: 1.5px solid var(--brass-dark); border-radius: 4px; padding: 0.45rem 0.65rem; font-family: var(--font-body); }
+  input { background: var(--panel-recessed); color: var(--parchment); border: 1.5px solid var(--brass-dark); border-radius: 4px; padding: 0.45rem 0.65rem; font-family: var(--font-body); }
   .dial-deck { display: flex; flex-wrap: wrap; gap: 1.5rem; align-items: center; margin-top: 1rem; padding-top: 0.85rem; border-top: 1px solid var(--brass-dark); }
   .keycap-group { display: flex; flex-direction: column; gap: 0.35rem; }
   .group-lbl { font-family: var(--font-pixel); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--parchment-dim); }

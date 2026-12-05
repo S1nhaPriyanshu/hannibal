@@ -553,6 +553,56 @@ def _cmd_ui(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_config(args: argparse.Namespace) -> int:
+    from hannibal.config import LocalModelEntry, load_user_config, save_user_config
+
+    cfg = load_user_config()
+    sub = args.config_command
+    if sub == "show":
+        if args.json:
+            print(cfg.model_dump_json(indent=2))
+        else:
+            console.print(f"[bold]llama-server:[/bold] {cfg.llama_server_path or 'not set'}")
+            console.print(f"[bold]lib_dirs:[/bold] {', '.join(cfg.llama_lib_dirs) or 'none'}")
+            console.print(f"[bold]model_dirs:[/bold] {', '.join(cfg.model_dirs) or 'none'}")
+            console.print(f"[bold]models ({len(cfg.models)}):[/bold]")
+            for alias, m in cfg.models.items():
+                mm_note = f" (mmproj: {m.mmproj})" if m.mmproj else ""
+                console.print(f"  {alias}: {m.path}{mm_note}")
+        return 0
+    if sub == "set-runtime":
+        cfg.llama_server_path = str(Path(args.server_path).expanduser())
+        if args.lib_dir:
+            cfg.llama_lib_dirs = [str(Path(d).expanduser()) for d in args.lib_dir]
+        save_user_config(cfg)
+        console.print(f"[green]Saved runtime:[/green] {cfg.llama_server_path}")
+        return 0
+    if sub == "add-model":
+        cfg.models[args.alias] = LocalModelEntry(
+            alias=args.alias,
+            path=str(Path(args.path).expanduser()),
+            mmproj=str(Path(args.mmproj).expanduser()) if args.mmproj else None,
+        )
+        save_user_config(cfg)
+        console.print(f"[green]Added model:[/green] {args.alias}")
+        return 0
+    if sub == "remove-model":
+        if args.alias not in cfg.models:
+            raise BadInputError(f"Model alias not found: {args.alias}")
+        del cfg.models[args.alias]
+        save_user_config(cfg)
+        console.print(f"[green]Removed model:[/green] {args.alias}")
+        return 0
+    if sub == "add-dir":
+        d = str(Path(args.dir_path).expanduser())
+        if d not in cfg.model_dirs:
+            cfg.model_dirs.append(d)
+        save_user_config(cfg)
+        console.print(f"[green]Added model directory:[/green] {d}")
+        return 0
+    return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level ``hannibal`` argument parser."""
     parser = argparse.ArgumentParser(
@@ -664,6 +714,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui.add_argument("--no-open", action="store_true", help="Do not open browser automatically")
     p_ui.add_argument("--browser", action="store_true", help="Force opening in a browser tab")
 
+    p_cfg = sub.add_parser("config", help="Manage user-local runtime and model config")
+    cfg_sub = p_cfg.add_subparsers(dest="config_command", required=True)
+    p_cfg_show = cfg_sub.add_parser("show", help="Show current user configuration")
+    p_cfg_show.add_argument("--json", action="store_true", help="Output JSON")
+    p_cfg_rt = cfg_sub.add_parser(
+        "set-runtime", help="Set llama-server path and CUDA/ROCm lib dirs"
+    )
+    p_cfg_rt.add_argument("server_path", help="Path to llama-server binary")
+    p_cfg_rt.add_argument("--lib-dir", action="append", default=[], help="Extra shared library dir")
+    p_cfg_am = cfg_sub.add_parser("add-model", help="Register a local GGUF model alias")
+    p_cfg_am.add_argument("alias", help="Short alias")
+    p_cfg_am.add_argument("path", help="Path to .gguf file")
+    p_cfg_am.add_argument("--mmproj", default=None, help="Optional mmproj .gguf path")
+    p_cfg_rm = cfg_sub.add_parser("remove-model", help="Remove a registered model alias")
+    p_cfg_rm.add_argument("alias", help="Alias to remove")
+    p_cfg_ad = cfg_sub.add_parser("add-dir", help="Add a local directory to scan for GGUFs")
+    p_cfg_ad.add_argument("dir_path", help="Directory path")
+
     return parser
 
 
@@ -692,6 +760,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_profiles(args)
         if args.command == "ui":
             return _cmd_ui(args)
+        if args.command == "config":
+            return _cmd_config(args)
         return 2
     except BadInputError as exc:
         if args.debug:

@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 from pydantic import BaseModel
 
+from hannibal.config import load_user_config
 from hannibal.runtime.thrash import ThrashMonitor
 
 
@@ -62,12 +63,14 @@ class LlamaSupervisor:
         backend_port: int = 8081,
         pin_p_cores: bool = True,
         thrash_threshold: float = 50.0,
+        lib_dirs: list[str] | None = None,
         process_factory: Callable[..., Any] | None = None,
         health_check_fn: Callable[[int], bool] | None = None,
     ) -> None:
         self.server_path = Path(server_path) if server_path else None
         self.backend_port = backend_port
         self.pin_p_cores = pin_p_cores
+        self.lib_dirs = lib_dirs
         self._process_factory = process_factory or subprocess.Popen
         self._health_check_fn = health_check_fn or _default_health_check
 
@@ -114,9 +117,13 @@ class LlamaSupervisor:
                 *cli_args,
             ]
             env = os.environ.copy()
-            lib_dir = str(self.server_path.parent)
+            extra_libs = (
+                self.lib_dirs if self.lib_dirs is not None else load_user_config().llama_lib_dirs
+            )
+            dirs = [str(self.server_path.parent), *extra_libs]
+            lib_dir = os.pathsep.join(d for d in dirs if d)
             prev_ld = env.get("LD_LIBRARY_PATH", "")
-            env["LD_LIBRARY_PATH"] = f"{lib_dir}:{prev_ld}" if prev_ld else lib_dir
+            env["LD_LIBRARY_PATH"] = f"{lib_dir}{os.pathsep}{prev_ld}" if prev_ld else lib_dir
 
             kwargs: dict[str, Any] = {
                 "stdout": subprocess.PIPE,
