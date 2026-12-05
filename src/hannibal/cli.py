@@ -25,6 +25,7 @@ from hannibal.gguf.kv import KvBreakdown, kv_cache_bytes
 from hannibal.gguf.reader import GGUFHeader, header_to_json, read_header, read_split
 from hannibal.gguf.sources import LocalSource, RangeNotSupported
 from hannibal.probe import probe_system
+from hannibal.solver import SolverOptions, solve
 
 console = Console()
 err_console = Console(stderr=True)
@@ -323,6 +324,84 @@ def _cmd_dump_header(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_plan(args: argparse.Namespace) -> int:
+    hdr, listing, _, _, _ = _load_header_for_ref(
+        args.ref, quant=args.quant, no_cache=args.no_cache
+    )
+    if hdr is None:
+        raise BadInputError("Pass --quant when planning for a Hugging Face repository.")
+
+    proj_hdr: GGUFHeader | None = None
+    if args.mmproj:
+        proj_hdr, _, _, _, _ = _load_header_for_ref(args.mmproj, no_cache=args.no_cache)
+
+    geom = build_geometry(hdr, projector=proj_hdr, quant_hint=args.quant or "")
+    profile = probe_system(run_bench=not args.no_bench, llama_server=args.llama_server)
+
+    margins = (
+        [int(x.strip()) for x in args.vram_margin_mib.split(",") if x.strip()]
+        if args.vram_margin_mib
+        else None
+    )
+    opts = SolverOptions(
+        ctx=args.ctx,
+        cache_type_k=args.ctk,
+        cache_type_v=args.ctv,
+        workload=args.workload,
+        vram_margin_mib=margins,
+        use_fit_guard=args.fit_guard,
+    )
+    repo_quants = listing.quants if listing is not None else None
+    result = solve(geom, profile, options=opts, repo_quants=repo_quants)
+
+    if args.json:
+        print(result.model_dump_json(indent=2))
+        return 0
+
+    console.print(
+        f"[bold cyan]{result.arch}[/bold cyan] · {result.display_name} · "
+        f"Active decode set: [bold]{result.active_decode_set_mib} MiB[/bold]"
+    )
+
+    tbl = Table(title="Candidate Strategies")
+    tbl.add_column("Strategy")
+    tbl.add_column("Feasible")
+    tbl.add_column("VRAM Used")
+    tbl.add_column("RAM Req / Verdict")
+    tbl.add_column("Est. Decode")
+    tbl.add_column("Bottleneck")
+    for c in result.candidates:
+        tag = "[green]*[/green] " if c.recommended else "  "
+        vram_used = sum(g.used_vram_mib for g in c.gpu_allocations)
+        vram_usable = sum(g.usable_mib for g in c.gpu_allocations)
+        verdict_color = {"fit": "green", "tight": "yellow", "thrash": "red"}[c.ram_budget.verdict]
+        v_str = f"[{verdict_color}]{c.ram_budget.verdict}[/{verdict_color}]"
+        tbl.add_row(
+            f"{tag}{c.label}",
+            "yes" if c.feasible else "[red]no[/red]",
+            f"{vram_used:.0f} / {vram_usable} MiB",
+            f"{c.ram_budget.required_mib:.0f} MiB ({v_str})",
+            f"{c.roofline.decode_tok_s} tok/s",
+            c.roofline.bottleneck,
+        )
+    console.print(tbl)
+
+    if result.recommended:
+        rec = result.recommended
+        console.print(f"[bold green]Recommended:[/bold green] {rec.label}")
+        console.print(f"[bold]Flags:[/bold] llama-server {' '.join(rec.cli_args)}")
+    else:
+        console.print("[bold red]No feasible plan found within current VRAM/RAM limits.[/bold red]")
+
+    for adv in result.quant_advice:
+        console.print(f"[yellow]Quant advice:[/yellow] {adv.suggested_label} — {adv.reason}")
+    for w in result.warnings:
+        console.print(f"[yellow]Warning:[/yellow] {w}")
+    for n in result.notes:
+        console.print(f"[dim]Note: {n}[/dim]")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level ``hannibal`` argument parser."""
     parser = argparse.ArgumentParser(
@@ -355,6 +434,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_dump.add_argument("--json", action="store_true", help="Output JSON")
     p_dump.add_argument("--no-cache", action="store_true", help="Bypass header cache")
 
+    p_plan = sub.add_parser("plan", help="Solve optimal MoE offloading strategy for this host")
+    p_plan.add_argument("ref", help="Local path, HF URL, or owner/repo[:quant]")
+    p_plan.add_argument("--quant", default=None, help="Quant label")
+    p_plan.add_argument("--mmproj", default=None, help="Optional projector GGUF ref")
+    p_plan.add_argument("--ctx", type=int, default=8192, help="Context length (default: 8192)")
+    p_plan.add_argument("--ctk", default="q8_0", help="KV cache K type (default: q8_0)")
+    p_plan.add_argument("--ctv", default="q8_0", help="KV cache V type (default: q8_0)")
+    p_plan.add_argument(
+        "--workload",
+        choices=["balanced", "decode", "prefill"],
+        default="balanced",
+        help="Workload profile (default: balanced)",
+    )
+    p_plan.add_argument(
+        "--vram-margin-mib",
+        default=None,
+        help="Comma-separated per-GPU VRAM safety margin in MiB (default: 1024)",
+    )
+    p_plan.add_argument("--fit-guard", action="store_true", help="Emit --fit on --fit-target")
+    p_plan.add_argument("--no-bench", action="store_true", help="Skip RAM bandwidth benchmark")
+    p_plan.add_argument("--llama-server", default=None, help="Explicit path to llama-server")
+    p_plan.add_argument("--json", action="store_true", help="Output JSON")
+    p_plan.add_argument("--no-cache", action="store_true", help="Bypass header cache")
+
     return parser
 
 
@@ -369,6 +472,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_inspect(args)
         if args.command == "dump-header":
             return _cmd_dump_header(args)
+        if args.command == "plan":
+            return _cmd_plan(args)
         return 2
     except BadInputError as exc:
         if args.debug:
