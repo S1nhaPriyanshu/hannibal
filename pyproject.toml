@@ -4,17 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hannibal-moe"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Universal, hardware-adaptive Mixture-of-Experts (MoE) GGUF inspector, solver, and launcher."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 keywords = ["moe", "gguf", "llama-cpp", "vram", "local-llm", "hardware-probe"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
@@ -43,6 +43,11 @@ dev = [
 
 [project.scripts]
 hannibal = "hannibal.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/S1nhaPriyanshu/hannibal"
+Repository = "https://github.com/S1nhaPriyanshu/hannibal"
+Issues = "https://github.com/S1nhaPriyanshu/hannibal/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]
