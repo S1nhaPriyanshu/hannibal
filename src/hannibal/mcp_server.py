@@ -102,4 +102,11 @@ def create_mcp_server(supervisor: LlamaSupervisor | None = None) -> MCPServer:
         """Return the last ``tail`` lines of ``llama-server`` logs."""
         return sup.get_logs(tail=tail)
 
+    @mcp.tool()
+    def list_tuned_profiles() -> list[dict[str, Any]]:
+        """List saved hardware-fingerprinted auto-tune profiles."""
+        from hannibal.autotune import ProfileStore
+
+        return [p.model_dump() for p in ProfileStore().list_profiles()]
+
     return mcp

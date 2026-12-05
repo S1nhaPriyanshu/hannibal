@@ -450,6 +450,80 @@ def _cmd_mcp(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_tune(args: argparse.Namespace) -> int:
+    from hannibal.autotune import autotune
+
+    p = Path(args.model_path).expanduser()
+    if not p.is_file():
+        raise BadInputError(f"GGUF file not found: {args.model_path}")
+    profile = probe_system(run_bench=False)
+    opts = SolverOptions(
+        ctx=args.ctx,
+        cache_type_k=args.ctk,
+        cache_type_v=args.ctv,
+        workload=args.workload,
+    )
+    tuned = autotune(
+        p,
+        profile,
+        options=opts,
+        bench_path=args.llama_bench,
+        thrash_threshold=args.thrash_threshold,
+    )
+    if args.json:
+        print(tuned.model_dump_json(indent=2))
+        return 0
+
+    tbl = Table(title=f"Auto-Tune Results ({tuned.model_id})")
+    tbl.add_column("Trial")
+    tbl.add_column("OK")
+    tbl.add_column("Prompt tok/s")
+    tbl.add_column("Decode tok/s")
+    tbl.add_column("Peak majflt/s")
+    for tr in tuned.all_trials:
+        is_win = tuned.winner is not None and tr.config == tuned.winner.config
+        tag = "[green]*[/green] " if is_win else "  "
+        tbl.add_row(
+            f"{tag}{tr.config.label}",
+            "yes" if tr.ok else f"[red]no ({tr.rejected_reason or 'err'})[/red]",
+            str(tr.prompt_tok_s),
+            str(tr.decode_tok_s),
+            str(tr.peak_majflt_per_sec),
+        )
+    console.print(tbl)
+    if tuned.winner:
+        console.print(
+            f"[bold green]Winner:[/bold green] {tuned.winner.config.label} "
+            f"({tuned.winner.decode_tok_s} tok/s)"
+        )
+    else:
+        console.print("[yellow]No passing non-thrashing trial found.[/yellow]")
+    return 0
+
+
+def _cmd_profiles(args: argparse.Namespace) -> int:
+    from hannibal.autotune import ProfileStore
+
+    store = ProfileStore()
+    profiles = store.list_profiles()
+    if args.json:
+        print(json.dumps([p.model_dump() for p in profiles], indent=2))
+        return 0
+    tbl = Table(title="Saved Tuned Profiles")
+    tbl.add_column("Fingerprint")
+    tbl.add_column("Model")
+    tbl.add_column("Ctx")
+    tbl.add_column("Workload")
+    tbl.add_column("Winner")
+    tbl.add_column("Decode tok/s")
+    for p in profiles:
+        win_lbl = p.winner.config.label if p.winner else "-"
+        win_tps = str(p.winner.decode_tok_s) if p.winner else "-"
+        tbl.add_row(p.fingerprint, p.model_id, str(p.ctx), p.workload, win_lbl, win_tps)
+    console.print(tbl)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level ``hannibal`` argument parser."""
     parser = argparse.ArgumentParser(
@@ -532,6 +606,29 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("mcp", help="Run Hannibal stdio MCP server")
 
+    p_tune = sub.add_parser("tune", help="Run closed-loop llama-bench auto-tuner")
+    p_tune.add_argument("model_path", help="Local GGUF file path")
+    p_tune.add_argument("--ctx", type=int, default=8192, help="Context length (default: 8192)")
+    p_tune.add_argument("--ctk", default="q8_0", help="KV cache K type (default: q8_0)")
+    p_tune.add_argument("--ctv", default="q8_0", help="KV cache V type (default: q8_0)")
+    p_tune.add_argument(
+        "--workload",
+        choices=["balanced", "decode", "prefill"],
+        default="balanced",
+        help="Workload profile (default: balanced)",
+    )
+    p_tune.add_argument("--llama-bench", default=None, help="Explicit path to llama-bench")
+    p_tune.add_argument(
+        "--thrash-threshold",
+        type=float,
+        default=50.0,
+        help="Max majflt/s before rejecting trial (default: 50.0)",
+    )
+    p_tune.add_argument("--json", action="store_true", help="Output JSON")
+
+    p_prof = sub.add_parser("profiles", help="List saved hardware-fingerprinted profiles")
+    p_prof.add_argument("--json", action="store_true", help="Output JSON")
+
     return parser
 
 
@@ -554,6 +651,10 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_serve(args)
         if args.command == "mcp":
             return _cmd_mcp(args)
+        if args.command == "tune":
+            return _cmd_tune(args)
+        if args.command == "profiles":
+            return _cmd_profiles(args)
         return 2
     except BadInputError as exc:
         if args.debug:
