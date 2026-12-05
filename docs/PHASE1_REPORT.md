@@ -8,6 +8,7 @@
 | `unsloth/Qwen3-30B-A3B-GGUF:Q4_K_M` | `qwen3moe` | 697.4 ms | 15597.3 ms | 1215.0 ms (1 B) | 6,291,457 (6 MiB) | 3072.0 MiB (3.0 GiB) |
 | `ggml-org/gpt-oss-20b-GGUF:MXFP4` | `gpt-oss` | n/a (pre-split timing) | 29403.8 ms | — | 14,680,064 (14 MiB) | 783.0 MiB |
 | `mradermacher/DeepSeek-V2-Lite-GGUF:Q4_K_M` | `deepseek2` | n/a (pre-split timing) | 16332.7 ms | — | 8,388,608 (8 MiB) | 8640.0 MiB (full-KV fallback) |
+| `pranil00/ONIX-DeepSeek-Coder-V2-Lite-Instruct-GGUF:Q4_K_M` | `deepseek2` | — | — | — | 4,194,305 (4 MiB) | 972.0 MiB (MLA) |
 | `bartowski/Qwen_Qwen3-Next-80B-A3B-Instruct-GGUF:Q4_K_M` | `qwen3next` | n/a (pre-split timing) | 17301.4 ms | — | 8,388,608 (8 MiB) | 843.4 MiB (768.0 full + 75.4 recurrent) |
 
 ## Deviations from Plan
@@ -17,4 +18,3 @@
 ## Open Questions for Phase 2 (Solver)
 1. Should the solver default to Strategy A (`-ncmoe`) when `--moe-cache-mib` is not present, or always evaluate both when `--moe-cache-mib` is supported?
 2. What default safety margin (MiB) should be reserved for desktop/compositor VRAM on 8 GB GPUs?
-3. The DeepSeek MLA latent path is only covered by synthetic tests. The real V2-Lite fixture is an old conversion without `attn_k_b`. Find a re-converted MLA GGUF in Phase 2.
