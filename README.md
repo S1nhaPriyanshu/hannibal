@@ -48,6 +48,7 @@ hannibal ui
 | `hannibal ui` | Launch the interactive Visual Shelf Web UI. |
 
 ## Documentation
+- [User Guide](docs/USER_GUIDE.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [KV Cache & Recurrent State Formulas](docs/KV_CACHE.md)
 - [Solver Design](docs/SOLVER.md)

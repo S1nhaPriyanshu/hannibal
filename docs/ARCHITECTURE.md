@@ -1,6 +1,6 @@
-# Hannibal Architecture
+# Hannibal Architecture (v0.1.0)
 
-Hannibal (`hannibal-moe`) is a universal, hardware-adaptive Mixture-of-Experts (MoE) GGUF inspector, memory-budget solver, and `llama.cpp` orchestrator.
+Hannibal (`hannibal-moe`) is a universal, hardware-adaptive Mixture-of-Experts (MoE) GGUF inspector, memory-budget solver, closed-loop auto-tuner, and `llama.cpp` orchestrator.
 
 ## 7-Module Design
 
@@ -15,8 +15,20 @@ Hannibal (`hannibal-moe`) is a universal, hardware-adaptive Mixture-of-Experts (
    - Hugging Face repo/URL resolution (`hf.py`) with ETag-keyed on-disk header caching.
    - Architecture-generic geometry (`geometry.py`, `arch_rules.py`) and exact KV-cache / recurrent-state math (`kv.py`).
 
-3. **3-Strategy Hybrid MoE Solver** *(Phase 2)*
-4. **Pluggable Backend Adapters** *(Phase 3)*
-5. **Closed-Loop Auto-Tuner & Runtime Thrash Guard (`majflt/s`)** *(Phase 4)*
-6. **Universal OpenAI + Anthropic Proxy & MCP Server** *(Phase 3)*
-7. **Interactive Visual Shelf UI + CLI/TUI** *(Phase 5)*
+3. **3-Strategy Hybrid MoE Solver (`hannibal.solver`)**
+   - Evaluates `Full GPU`, `Layer Split (-ncmoe N)`, `GPU LRU Cache (--cpu-moe --moe-cache-mib X)`, and `-ot` fallback against per-GPU `1024 MiB` safety margins, multi-GPU `--tensor-split`, and host-RAM thrash limits (`fit` / `tight` / `thrash`).
+   - Grounds throughput estimates with GPU, RAM, and PCIe roofline modeling and advises quant step-downs when memory is exceeded.
+
+4. **Zero-Sudo Runtime Downloader & Supervisor (`hannibal.runtime`)**
+   - Downloads official `ggml-org/llama.cpp` GitHub Release binaries into `~/.local/share/hannibal/runtime/<tag>/` with path-traversal-safe extraction.
+   - Single-slot `LlamaSupervisor` with Linux `PR_SET_PDEATHSIG`, optional P-core pinning (`os.sched_setaffinity`), `/proc/<pid>/stat` `majflt/s` thrash monitoring, and a 500-line log ring buffer.
+
+5. **Closed-Loop Auto-Tuner & Profile DB (`hannibal.autotune`)**
+   - Sweeps feasible `-ncmoe`, `--moe-cache-mib`, and `-t` trials via `llama-bench`, rejecting any trial that triggers `majflt/s` thrashing, and persists winning configs in `~/.local/share/hannibal/profiles.json` keyed by hardware fingerprint.
+
+6. **Hot-Swap OpenAI + Anthropic Proxy & MCP Server (`hannibal.proxy`, `hannibal.mcp_server`)**
+   - FastAPI proxy exposing `/v1/chat/completions` (streaming & non-streaming), `/v1/messages` (Anthropic adapter), `/v1/models`, `/health`, and `/admin/stop`, with universal `<think>` / `<|channel>thought` reasoning extraction.
+   - Stdio MCP server (`hannibal mcp`) exposing hardware probe, GGUF inspection, solver planning, live supervisor control, and saved profiles.
+
+7. **Interactive Visual Shelf Web UI (`hannibal.web`, `web/`)**
+   - Svelte 5 + Vite frontend bundled inside the Python wheel (`src/hannibal/web/static/`), served by `hannibal ui` with dynamic N-layer shelves, Layer Split vs. GPU LRU Cache toggle, and Obsidian Gold / Minimalist Dark themes.
