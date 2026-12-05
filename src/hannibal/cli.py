@@ -402,6 +402,54 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_runtime(args: argparse.Namespace) -> int:
+    from hannibal.runtime.downloader import install_llama_runtime
+
+    if args.runtime_command == "install":
+        server_path = install_llama_runtime(backend=args.backend, tag=args.tag)
+        if args.json:
+            print(json.dumps({"server_path": str(server_path)}, indent=2))
+        else:
+            console.print(f"[green]Installed llama-server:[/green] {server_path}")
+        return 0
+    return 2
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from hannibal.proxy.app import ModelRegistry, create_app
+    from hannibal.runtime.supervisor import LlamaSupervisor
+
+    profile = probe_system(run_bench=False, llama_server=args.llama_server)
+    server_path = args.llama_server or profile.runtime.server_path
+    if not server_path:
+        raise BadInputError(
+            "llama-server not found. Pass --llama-server or run 'hannibal runtime install'."
+        )
+
+    registry = ModelRegistry()
+    for item in args.model or []:
+        if "=" not in item:
+            raise BadInputError(f"Expected ALIAS=PATH for --model, got {item!r}")
+        alias, path_str = item.split("=", 1)
+        registry.register(alias.strip(), Path(path_str.strip()).expanduser())
+
+    sup = LlamaSupervisor(server_path=server_path)
+    opts = SolverOptions(ctx=args.ctx)
+    app = create_app(sup, registry, default_options=opts)
+    uvicorn.run(app, host=args.host, port=args.port)
+    return 0
+
+
+def _cmd_mcp(_args: argparse.Namespace) -> int:
+    from hannibal.mcp_server import create_mcp_server
+
+    mcp = create_mcp_server()
+    mcp.run()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level ``hannibal`` argument parser."""
     parser = argparse.ArgumentParser(
@@ -458,6 +506,32 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--json", action="store_true", help="Output JSON")
     p_plan.add_argument("--no-cache", action="store_true", help="Bypass header cache")
 
+    p_rt = sub.add_parser("runtime", help="Manage llama.cpp runtime binaries")
+    rt_sub = p_rt.add_subparsers(dest="runtime_command", required=True)
+    p_rt_inst = rt_sub.add_parser("install", help="Download official llama.cpp release")
+    p_rt_inst.add_argument(
+        "--backend",
+        choices=["auto", "cuda", "vulkan", "rocm", "cpu"],
+        default="auto",
+        help="Target backend (default: auto)",
+    )
+    p_rt_inst.add_argument("--tag", default="latest", help="Release tag (default: latest)")
+    p_rt_inst.add_argument("--json", action="store_true", help="Output JSON")
+
+    p_serve = sub.add_parser("serve", help="Run hot-swap OpenAI/Anthropic proxy server")
+    p_serve.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    p_serve.add_argument("--port", type=int, default=8080, help="Bind port (default: 8080)")
+    p_serve.add_argument(
+        "--model",
+        action="append",
+        default=[],
+        help="Register model alias as ALIAS=PATH (repeatable)",
+    )
+    p_serve.add_argument("--ctx", type=int, default=8192, help="Default context length")
+    p_serve.add_argument("--llama-server", default=None, help="Explicit path to llama-server")
+
+    sub.add_parser("mcp", help="Run Hannibal stdio MCP server")
+
     return parser
 
 
@@ -474,6 +548,12 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_dump_header(args)
         if args.command == "plan":
             return _cmd_plan(args)
+        if args.command == "runtime":
+            return _cmd_runtime(args)
+        if args.command == "serve":
+            return _cmd_serve(args)
+        if args.command == "mcp":
+            return _cmd_mcp(args)
         return 2
     except BadInputError as exc:
         if args.debug:
