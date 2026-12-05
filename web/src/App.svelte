@@ -16,6 +16,7 @@
   } from './lib/sfx.js';
 
   let theme = $state('cartographer');
+  let themeMenuOpen = $state(false);
   let sfxMuted = $state(false);
   let probe = $state(null);
   let sourceTab = $state('ref');
@@ -202,7 +203,7 @@
         <HannibalCrest status={crestStatus} />
         <div>
           <h1>Hannibal</h1>
-          <p class="subtitle">Aut Viam Inveniam Aut Faciam · Universal MoE Switchboard</p>
+          <p class="subtitle">Universal MoE Switchboard</p>
         </div>
       </div>
 
@@ -211,10 +212,47 @@
           <img class="pixel-icon" src="/assets/icons/pixelarticons/zap.svg" alt="" />
           {sfxMuted ? 'SFX: OFF' : 'SFX: ON'}
         </button>
-        <select bind:value={theme} aria-label="Theme">
-          <option value="cartographer">Cartographer</option>
-          <option value="minimalist-dark">Minimalist Dark</option>
-        </select>
+        <div class="theme-dropdown">
+          <button
+            type="button"
+            class="btn-keycap"
+            onclick={() => {
+              playMechanicalClick();
+              themeMenuOpen = !themeMenuOpen;
+            }}
+          >
+            <span>{theme === 'cartographer' ? 'Cartographer' : 'Minimalist Dark'}</span>
+            <span class="caret">▾</span>
+          </button>
+          {#if themeMenuOpen}
+            <div class="theme-menu">
+              <button
+                type="button"
+                class="theme-opt"
+                class:active={theme === 'cartographer'}
+                onclick={() => {
+                  theme = 'cartographer';
+                  themeMenuOpen = false;
+                  playMechanicalClick();
+                }}
+              >
+                Cartographer
+              </button>
+              <button
+                type="button"
+                class="theme-opt"
+                class:active={theme === 'minimalist-dark'}
+                onclick={() => {
+                  theme = 'minimalist-dark';
+                  themeMenuOpen = false;
+                  playMechanicalClick();
+                }}
+              >
+                Minimalist Dark
+              </button>
+            </div>
+          {/if}
+        </div>
       </div>
     </header>
 
@@ -529,6 +567,12 @@
   .cmd-box { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.65rem 0.9rem; overflow-x: auto; }
   .shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(74px, 1fr)); gap: 0.45rem; }
   .loupe { margin-top: 0.85rem; flex-direction: row; flex-wrap: wrap; gap: 1rem; align-items: center; font-size: 0.88rem; }
+  .theme-dropdown { position: relative; }
+  .caret { font-size: 0.75rem; opacity: 0.8; }
+  .theme-menu { position: absolute; right: 0; top: calc(100% + 6px); min-width: 165px; background: var(--panel-recessed); border: 2px solid var(--brass); border-radius: 5px; box-shadow: 4px 4px 0 #040806; z-index: 50; display: flex; flex-direction: column; overflow: hidden; }
+  .theme-opt { background: transparent; color: var(--parchment); border: 0; padding: 0.5rem 0.75rem; text-align: left; font-family: var(--font-pixel); font-size: 0.84rem; cursor: pointer; }
+  .theme-opt:hover { background: rgba(212, 175, 90, 0.16); }
+  .theme-opt.active { background: var(--brass); color: #09100e; }
   .error-card { padding: 0.8rem 1rem; margin-bottom: 1rem; border-color: var(--crimson); color: #7f1d1d; font-weight: 700; }
   .advice { margin-top: 1rem; padding: 0.8rem 1rem; font-size: 0.92rem; }
   table { width: 100%; border-collapse: collapse; margin-top: 0.5rem; }

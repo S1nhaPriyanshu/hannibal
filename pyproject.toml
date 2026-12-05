@@ -42,6 +42,7 @@ dev = [
 ]
 desktop = [
     "pywebview>=5.3",
+    "qtpy>=2.4",
     "PyQt6>=6.7",
     "PyQt6-WebEngine>=6.7",
 ]
