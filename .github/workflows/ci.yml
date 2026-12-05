@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: uv pip install --system -e ".[dev]"
+      - run: ruff check src tests
+      - run: pytest -q
+
+  build-wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: cd web && npm ci && npm run build
+      - uses: astral-sh/setup-uv@v5
+      - run: uv build --wheel --out-dir dist
+      - run: |
+          python3 -c "import zipfile, glob; w=glob.glob('dist/hannibal_moe-*.whl')[0]; z=zipfile.ZipFile(w); assert 'hannibal/web/static/index.html' in z.namelist(), 'Missing static UI in wheel'"
