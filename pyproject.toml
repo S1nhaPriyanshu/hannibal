@@ -45,6 +45,7 @@ hannibal = "hannibal.cli:main"
 where = ["src"]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = ["tests"]
 markers = [
     "network: marks tests that require network access (skipped unless --run-network)",

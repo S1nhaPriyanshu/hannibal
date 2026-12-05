@@ -1,0 +1,391 @@
+"""Hannibal CLI: ``probe``, ``inspect``, and ``dump-header``."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+from rich.console import Console
+from rich.table import Table
+
+from hannibal import __version__
+from hannibal.gguf.geometry import ModelGeometry, build_geometry
+from hannibal.gguf.hf import (
+    list_quants,
+    load_remote_header,
+    parse_model_ref,
+    resolve_url,
+)
+from hannibal.gguf.kv import KvBreakdown, kv_cache_bytes
+from hannibal.gguf.reader import GGUFHeader, header_to_json, read_header, read_split
+from hannibal.gguf.sources import LocalSource, RangeNotSupported
+from hannibal.probe import probe_system
+
+console = Console()
+err_console = Console(stderr=True)
+
+
+class BadInputError(ValueError):
+    """Raised on invalid CLI arguments or missing local/quant references."""
+
+
+class NetworkRangeError(RuntimeError):
+    """Raised on HTTP/HF network or Range-request failures."""
+
+
+def _mib(n_bytes: int) -> str:
+    return f"{n_bytes / (1024 * 1024):.1f} MiB"
+
+
+def _gib(n_bytes: int) -> str:
+    return f"{n_bytes / (1024 * 1024 * 1024):.2f} GiB"
+
+
+def _load_header_for_ref(
+    ref_str: str,
+    quant: str | None = None,
+    no_cache: bool = False,
+) -> tuple[GGUFHeader | None, Any, int, float, float]:
+    """Return ``(header, repo_listing_or_none, bytes_fetched, list_ms, header_ms)``."""
+    try:
+        mref = parse_model_ref(ref_str)
+    except ValueError as exc:
+        raise BadInputError(str(exc)) from exc
+
+    if mref.kind in ("local_file", "local_dir"):
+        if not mref.paths:
+            raise BadInputError(f"No GGUF files found at {ref_str!r}")
+        t_hdr = time.perf_counter()
+        sources = [LocalSource(p) for p in mref.paths]
+        try:
+            hdr = read_split(sources) if len(sources) > 1 else read_header(sources[0])
+        finally:
+            for s in sources:
+                s.close()
+        header_ms = round((time.perf_counter() - t_hdr) * 1000.0, 1)
+        return hdr, None, 0, 0.0, header_ms
+
+    if mref.kind == "hf_url":
+        assert mref.url is not None
+        t_hdr = time.perf_counter()
+        try:
+            hdr, fetched = load_remote_header(mref.url, no_cache=no_cache)
+            header_ms = round((time.perf_counter() - t_hdr) * 1000.0, 1)
+            return hdr, None, fetched, 0.0, header_ms
+        except RangeNotSupported as exc:
+            raise NetworkRangeError(str(exc)) from exc
+        except httpx.HTTPError as exc:
+            raise NetworkRangeError(f"HTTP error fetching {mref.url}: {exc}") from exc
+
+    # hf_repo
+    assert mref.repo_id is not None
+    chosen_quant = quant or mref.quant
+    t_list = time.perf_counter()
+    try:
+        listing = list_quants(mref.repo_id, revision=mref.revision)
+    except Exception as exc:  # noqa: BLE001
+        raise NetworkRangeError(f"Failed to list Hugging Face repo {mref.repo_id}: {exc}") from exc
+    list_ms = round((time.perf_counter() - t_list) * 1000.0, 1)
+
+    if not chosen_quant:
+        return None, listing, 0, list_ms, 0.0
+
+    match = next(
+        (q for q in listing.quants if q.label.lower() == chosen_quant.lower()),
+        None,
+    )
+    if match is None:
+        avail = ", ".join(q.label for q in listing.quants) or "none"
+        raise BadInputError(
+            f"Quant {chosen_quant!r} not found in {mref.repo_id}. Available: {avail}"
+        )
+
+    urls = [resolve_url(mref.repo_id, f, mref.revision) for f in match.files]
+    total_fetched = 0
+    headers: list[GGUFHeader] = []
+    t_hdr = time.perf_counter()
+    try:
+        for u in urls:
+            h, fetched = load_remote_header(u, no_cache=no_cache)
+            headers.append(h)
+            total_fetched += fetched
+    except RangeNotSupported as exc:
+        raise NetworkRangeError(str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise NetworkRangeError(f"HTTP error fetching {mref.repo_id}: {exc}") from exc
+    header_ms = round((time.perf_counter() - t_hdr) * 1000.0, 1)
+
+    if len(headers) == 1:
+        return headers[0], listing, total_fetched, list_ms, header_ms
+
+    primary = headers[0]
+    all_tensors = []
+    total_size = 0
+    for h in headers:
+        all_tensors.extend(h.tensors)
+        if h.file_size:
+            total_size += h.file_size
+    merged = GGUFHeader(
+        version=primary.version,
+        metadata=primary.metadata,
+        array_lengths=primary.array_lengths,
+        tensors=all_tensors,
+        data_start=primary.data_start,
+        alignment=primary.alignment,
+        file_size=total_size or primary.file_size,
+    )
+    return merged, listing, total_fetched, list_ms, header_ms
+
+
+def _cmd_probe(args: argparse.Namespace) -> int:
+    profile = probe_system(
+        run_bench=not args.no_bench,
+        rebench=args.rebench,
+        llama_server=args.llama_server,
+    )
+    if args.json:
+        print(profile.model_dump_json(indent=2))
+        return 0
+
+    console.print(
+        f"[bold]Hannibal {__version__}[/bold] · "
+        f"Fingerprint: [cyan]{profile.fingerprint}[/cyan] ({profile.platform})"
+    )
+
+    gpu_tbl = Table(title="GPUs")
+    gpu_tbl.add_column("Idx")
+    gpu_tbl.add_column("Vendor")
+    gpu_tbl.add_column("Name")
+    gpu_tbl.add_column("Backend")
+    gpu_tbl.add_column("Total / Free")
+    for g in profile.gpus:
+        tot = f"{g.total_mib} MiB" if g.total_mib is not None else "?"
+        free = f"{g.free_mib} MiB" if g.free_mib is not None else "?"
+        gpu_tbl.add_row(str(g.index), g.vendor, g.name, g.backend, f"{tot} / {free}")
+    if not profile.gpus:
+        gpu_tbl.add_row("-", "-", "No GPU detected", "cpu", "-")
+    console.print(gpu_tbl)
+
+    c = profile.cpu
+    console.print(
+        f"[bold]CPU:[/bold] {c.model} ({c.physical}P/{c.logical}L) · "
+        f"P-cores={len(c.p_cores)}, E-cores={len(c.e_cores)} · "
+        f"ISA: {', '.join(c.isa_flags) or 'none'}"
+    )
+    m = profile.memory
+    console.print(
+        f"[bold]RAM:[/bold] {m.total_mib} MiB total, {m.available_mib} MiB available · "
+        f"Swap: {m.swap_total_mib} MiB"
+    )
+    if profile.bandwidth:
+        bw = profile.bandwidth
+        console.print(
+            f"[bold]RAM Bandwidth:[/bold] {bw.single_thread_gbps} GB/s (1T) · "
+            f"{bw.multi_thread_gbps} GB/s ({bw.threads}T)"
+        )
+    rt = profile.runtime
+    if rt.found:
+        caps = [k for k, v in rt.capabilities.items() if v]
+        console.print(
+            f"[bold]llama-server:[/bold] {rt.server_path} "
+            f"({rt.version or 'unknown'}) · caps: {', '.join(caps)}"
+        )
+    else:
+        console.print("[bold]llama-server:[/bold] not found")
+    return 0
+
+
+def _cmd_inspect(args: argparse.Namespace) -> int:
+    hdr, listing, bytes_fetched, list_ms, header_ms = _load_header_for_ref(
+        args.ref, quant=args.quant, no_cache=args.no_cache
+    )
+
+    if hdr is None and listing is not None:
+        if args.json:
+            print(listing.model_dump_json(indent=2))
+            return 0
+        tbl = Table(title=f"Available GGUFs in {listing.repo_id}")
+        tbl.add_column("Quant")
+        tbl.add_column("Size")
+        tbl.add_column("Shards")
+        for q in listing.quants:
+            tbl.add_row(q.label, _gib(q.total_bytes), str(q.shards))
+        console.print(tbl)
+        if listing.projectors:
+            console.print(
+                "[bold]Projectors:[/bold] "
+                + ", ".join(f"{p.label} ({_mib(p.total_bytes)})" for p in listing.projectors)
+            )
+        console.print("[dim]Pass --quant <LABEL> to inspect a specific quant.[/dim]")
+        return 0
+
+    assert hdr is not None
+    proj_hdr: GGUFHeader | None = None
+    if args.mmproj:
+        proj_hdr, _, proj_fetched, _, proj_ms = _load_header_for_ref(
+            args.mmproj, no_cache=args.no_cache
+        )
+        bytes_fetched += proj_fetched
+        header_ms = round(header_ms + proj_ms, 1)
+
+    geom: ModelGeometry = build_geometry(hdr, projector=proj_hdr, quant_hint=args.quant or "")
+    ctxs = [int(x.strip()) for x in args.ctx.split(",") if x.strip()]
+    kvs: dict[int, KvBreakdown] = {
+        c: kv_cache_bytes(geom, ctx=c, cache_type_k=args.ctk, cache_type_v=args.ctv)
+        for c in ctxs
+    }
+
+    if args.json:
+        payload = {
+            "geometry": geom.model_dump(),
+            "kv": {str(k): v.model_dump() for k, v in kvs.items()},
+            "list_ms": list_ms,
+            "header_ms": header_ms,
+            "bytes_fetched": bytes_fetched,
+        }
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    moe_badge = (
+        f"MoE {geom.n_expert}E/{geom.n_expert_used}A"
+        + (f" (+{geom.n_expert_shared} shared)" if geom.n_expert_shared else "")
+        if geom.is_moe
+        else "Dense"
+    )
+    console.print(
+        f"[bold cyan]{geom.arch}[/bold cyan] · {moe_badge} · "
+        f"{geom.n_layers} layers · {geom.display_name}"
+    )
+    console.print(
+        f"Experts: [bold]{_gib(geom.expert_total)}[/bold] · "
+        f"Non-expert: [bold]{_gib(geom.non_expert_total)}[/bold] "
+        f"(embd={_mib(geom.token_embd_bytes)}, out={_mib(geom.output_bytes)})"
+    )
+    if geom.projector_bytes:
+        console.print(f"Projector: {_mib(geom.projector_bytes)}")
+
+    kv_tbl = Table(title=f"KV Cache ({args.ctk}/{args.ctv})")
+    kv_tbl.add_column("Context")
+    kv_tbl.add_column("Total")
+    kv_tbl.add_column("Full")
+    kv_tbl.add_column("SWA")
+    kv_tbl.add_column("MLA")
+    kv_tbl.add_column("Recurrent")
+    for c, kv in kvs.items():
+        kv_tbl.add_row(
+            str(c),
+            _mib(kv.total_bytes),
+            _mib(kv.full_bytes),
+            _mib(kv.swa_bytes),
+            _mib(kv.mla_bytes),
+            _mib(kv.recurrent_state_bytes),
+        )
+    console.print(kv_tbl)
+
+    for w in geom.warnings:
+        console.print(f"[yellow]Warning:[/yellow] {w}")
+    for n in geom.notes:
+        console.print(f"[dim]Note: {n}[/dim]")
+    console.print(
+        f"[dim]list_ms={list_ms} · header_ms={header_ms} · "
+        f"remote bytes fetched: {bytes_fetched}[/dim]"
+    )
+    return 0
+
+
+def _cmd_dump_header(args: argparse.Namespace) -> int:
+    hdr, _, bytes_fetched, _, _ = _load_header_for_ref(
+        args.ref, quant=args.quant, no_cache=args.no_cache
+    )
+    if hdr is None:
+        raise BadInputError("Pass --quant when dumping a Hugging Face repository header.")
+    out_path = Path(args.output)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(header_to_json(hdr), encoding="utf-8")
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "output": str(out_path),
+                    "tensors": len(hdr.tensors),
+                    "bytes_fetched": bytes_fetched,
+                },
+                indent=2,
+            )
+        )
+    else:
+        console.print(f"Wrote header JSON to {out_path}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the top-level ``hannibal`` argument parser."""
+    parser = argparse.ArgumentParser(
+        prog="hannibal",
+        description="Universal MoE GGUF inspector & probe",
+    )
+    parser.add_argument("--debug", action="store_true", help="Show full tracebacks on error")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_probe = sub.add_parser("probe", help="Probe GPUs, CPU, RAM, bandwidth, and llama.cpp")
+    p_probe.add_argument("--json", action="store_true", help="Output JSON")
+    p_probe.add_argument("--no-bench", action="store_true", help="Skip RAM bandwidth benchmark")
+    p_probe.add_argument("--rebench", action="store_true", help="Force RAM bandwidth re-benchmark")
+    p_probe.add_argument("--llama-server", default=None, help="Explicit path to llama-server")
+
+    p_insp = sub.add_parser("inspect", help="Inspect a local or Hugging Face GGUF")
+    p_insp.add_argument("ref", help="Local path, HF URL, or owner/repo[:quant]")
+    p_insp.add_argument("--quant", default=None, help="Quant label (e.g. Q4_K_M, UD-Q4_K_XL)")
+    p_insp.add_argument("--mmproj", default=None, help="Optional projector GGUF ref")
+    p_insp.add_argument("--ctx", default="8192,32768", help="Comma-separated context lengths")
+    p_insp.add_argument("--ctk", default="f16", help="KV cache K type (default: f16)")
+    p_insp.add_argument("--ctv", default="f16", help="KV cache V type (default: f16)")
+    p_insp.add_argument("--json", action="store_true", help="Output JSON")
+    p_insp.add_argument("--no-cache", action="store_true", help="Bypass header cache")
+
+    p_dump = sub.add_parser("dump-header", help="Dump parsed GGUF header JSON (no weights)")
+    p_dump.add_argument("ref", help="Local path, HF URL, or owner/repo[:quant]")
+    p_dump.add_argument("--quant", default=None, help="Quant label")
+    p_dump.add_argument("-o", "--output", required=True, help="Output JSON file path")
+    p_dump.add_argument("--json", action="store_true", help="Output JSON")
+    p_dump.add_argument("--no-cache", action="store_true", help="Bypass header cache")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "probe":
+            return _cmd_probe(args)
+        if args.command == "inspect":
+            return _cmd_inspect(args)
+        if args.command == "dump-header":
+            return _cmd_dump_header(args)
+        return 2
+    except BadInputError as exc:
+        if args.debug:
+            raise
+        err_console.print(f"[red]Error:[/red] {exc}")
+        return 2
+    except NetworkRangeError as exc:
+        if args.debug:
+            raise
+        err_console.print(f"[red]Network error:[/red] {exc}")
+        return 3
+    except Exception as exc:  # noqa: BLE001
+        if args.debug:
+            raise
+        err_console.print(f"[red]Unexpected error:[/red] {exc}")
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
