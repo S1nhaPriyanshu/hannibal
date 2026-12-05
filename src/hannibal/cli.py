@@ -524,6 +524,20 @@ def _cmd_profiles(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_ui(args: argparse.Namespace) -> int:
+    import webbrowser
+
+    import uvicorn
+
+    from hannibal.web import create_web_app
+
+    url = f"http://{args.host}:{args.port}"
+    if not args.no_open:
+        webbrowser.open(url)
+    uvicorn.run(create_web_app(), host=args.host, port=args.port)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level ``hannibal`` argument parser."""
     parser = argparse.ArgumentParser(
@@ -629,6 +643,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_prof = sub.add_parser("profiles", help="List saved hardware-fingerprinted profiles")
     p_prof.add_argument("--json", action="store_true", help="Output JSON")
 
+    p_ui = sub.add_parser("ui", help="Launch Hannibal interactive visual shelf Web UI")
+    p_ui.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    p_ui.add_argument("--port", type=int, default=8080, help="Bind port (default: 8080)")
+    p_ui.add_argument("--no-open", action="store_true", help="Do not open browser automatically")
+
     return parser
 
 
@@ -655,6 +674,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_tune(args)
         if args.command == "profiles":
             return _cmd_profiles(args)
+        if args.command == "ui":
+            return _cmd_ui(args)
         return 2
     except BadInputError as exc:
         if args.debug:
