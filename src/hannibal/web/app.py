@@ -47,6 +47,35 @@ class PlanRequest(BaseModel):
     no_cache: bool = False
 
 
+class ScanDirRequest(BaseModel):
+    """Request payload for ``POST /api/scan-dir``."""
+
+    path: str
+
+
+def _scan_gguf_dir(root: Path, max_depth: int = 4) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    root_resolved = root.resolve()
+    for p in root_resolved.rglob("*.gguf"):
+        try:
+            rel_parts = p.relative_to(root_resolved).parts
+            if len(rel_parts) > max_depth:
+                continue
+            if p.is_file():
+                results.append(
+                    {
+                        "name": p.name,
+                        "path": str(p),
+                        "size_bytes": p.stat().st_size,
+                        "is_mmproj": "mmproj" in p.name.lower(),
+                    }
+                )
+        except OSError:
+            continue
+    results.sort(key=lambda item: item["name"].lower())
+    return results
+
+
 def create_web_app(supervisor: LlamaSupervisor | None = None) -> FastAPI:
     """Create the Hannibal Web UI FastAPI application."""
     app = FastAPI(title="Hannibal Web UI")
@@ -125,6 +154,13 @@ def create_web_app(supervisor: LlamaSupervisor | None = None) -> FastAPI:
     @app.post("/api/stop")
     def api_stop() -> dict[str, Any]:
         return sup.stop().model_dump()
+
+    @app.post("/api/scan-dir")
+    def api_scan_dir(req: ScanDirRequest) -> JSONResponse:
+        target = Path(req.path).expanduser()
+        if not target.is_dir():
+            raise HTTPException(status_code=400, detail=f"Directory not found: {req.path}")
+        return JSONResponse({"files": _scan_gguf_dir(target)})
 
     if STATIC_DIR.is_dir() and (STATIC_DIR / "index.html").is_file():
         app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")

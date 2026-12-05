@@ -47,3 +47,9 @@ def test_web_ui_endpoints_and_static_index(tmp_path: Path) -> None:
 
         assert tc.get("/api/profiles").status_code == 200
         assert tc.get("/api/status").json()["running"] is False
+
+        r_scan = tc.post("/api/scan-dir", json={"path": str(tmp_path)})
+        assert r_scan.status_code == 200
+        files = r_scan.json()["files"]
+        assert len(files) == 1
+        assert files[0]["name"] == "m.gguf"
