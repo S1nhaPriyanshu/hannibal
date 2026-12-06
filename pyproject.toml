@@ -32,6 +32,7 @@ dependencies = [
     "rich>=13.7.0",
     "fastapi>=0.115.0",
     "uvicorn>=0.32.0",
+    "websockets>=13.0",
     "mcp>=1.1.0",
 ]
 
@@ -45,6 +46,9 @@ desktop = [
     "qtpy>=2.4",
     "PyQt6>=6.7",
     "PyQt6-WebEngine>=6.7",
+]
+build = [
+    "pyinstaller>=6.10",
 ]
 
 [project.scripts]

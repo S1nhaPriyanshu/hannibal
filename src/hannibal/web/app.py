@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import json
+import select
+import sys
+import threading
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import JSONResponse
+import httpx
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -16,11 +24,20 @@ from hannibal.config import load_user_config
 from hannibal.gguf.geometry import build_geometry
 from hannibal.gguf.kv import kv_cache_bytes
 from hannibal.probe import probe_system
+from hannibal.proxy.reasoning import ReasoningStreamParser
 from hannibal.runtime.supervisor import LlamaSupervisor
 from hannibal.solver import SolverOptions, solve
 from hannibal.solver.models import WorkloadProfile
+from hannibal.web.chats import ChatRecord, ChatStore
+from hannibal.web.terminal import PtySession
+from hannibal.web.workspace import create_workspace_entry, list_workspace_tree, read_workspace_file
 
-STATIC_DIR = Path(__file__).parent / "static"
+_MEIPASS = getattr(sys, "_MEIPASS", None)
+STATIC_DIR = (
+    Path(_MEIPASS) / "hannibal" / "web" / "static"
+    if _MEIPASS
+    else Path(__file__).parent / "static"
+)
 
 
 class InspectRequest(BaseModel):
@@ -63,6 +80,45 @@ class LaunchRequest(BaseModel):
     cli_args: list[str] = []
 
 
+class WorkspaceTreeRequest(BaseModel):
+    """Request payload for ``POST /api/workspace/tree``."""
+
+    path: str
+
+
+class WorkspaceReadRequest(BaseModel):
+    """Request payload for ``POST /api/workspace/read``."""
+
+    root: str
+    rel_path: str
+
+
+class WorkspaceCreateRequest(BaseModel):
+    """Request payload for ``POST /api/workspace/create``."""
+
+    root: str
+    rel_path: str
+    is_dir: bool = False
+    content: str = ""
+
+
+class ChatAttachment(BaseModel):
+    """Text or image attachment for ``POST /api/chat``."""
+
+    name: str
+    kind: str  # "text" | "image"
+    content: str  # raw text or data:image/... URI
+
+
+class ChatRequest(BaseModel):
+    """Request payload for ``POST /api/chat``."""
+
+    messages: list[dict[str, Any]]
+    attachments: list[ChatAttachment] = []
+    temperature: float = 0.7
+    max_tokens: int = 2048
+
+
 def _scan_gguf_dir(root: Path, max_depth: int = 4) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     root_resolved = root.resolve()
@@ -88,8 +144,10 @@ def _scan_gguf_dir(root: Path, max_depth: int = 4) -> list[dict[str, Any]]:
 
 def create_web_app(supervisor: LlamaSupervisor | None = None) -> FastAPI:
     """Create the Hannibal Web UI FastAPI application."""
-    app = FastAPI(title="Hannibal Web UI")
+    app = FastAPI(title="Hannibal Studio")
     sup = supervisor or LlamaSupervisor()
+    chat_store = ChatStore()
+    active_pty: dict[str, PtySession | None] = {"session": None}
 
     @app.get("/api/probe")
     def api_probe(bench: bool = False) -> dict[str, Any]:
@@ -235,6 +293,187 @@ def create_web_app(supervisor: LlamaSupervisor | None = None) -> FastAPI:
             p_cores=profile.cpu.p_cores,
         )
         return status.model_dump()
+
+    @app.get("/api/logs")
+    def api_logs(tail: int = 80) -> dict[str, Any]:
+        return {"lines": sup.get_logs(tail=tail)}
+
+    @app.post("/api/workspace/tree")
+    def api_workspace_tree(req: WorkspaceTreeRequest) -> JSONResponse:
+        try:
+            tree = list_workspace_tree(req.path)
+            return JSONResponse({"root": str(Path(req.path).expanduser().resolve()), "tree": tree})
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/workspace/read")
+    def api_workspace_read(req: WorkspaceReadRequest) -> JSONResponse:
+        try:
+            return JSONResponse(read_workspace_file(req.root, req.rel_path))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/workspace/create")
+    def api_workspace_create(req: WorkspaceCreateRequest) -> JSONResponse:
+        try:
+            return JSONResponse(
+                create_workspace_entry(
+                    req.root, req.rel_path, is_dir=req.is_dir, content=req.content
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/chats")
+    def api_list_chats() -> list[dict[str, Any]]:
+        return [c.model_dump() for c in chat_store.list_chats()]
+
+    @app.post("/api/chats")
+    def api_save_chat(chat: ChatRecord) -> dict[str, Any]:
+        return chat_store.save_chat(chat).model_dump()
+
+    @app.delete("/api/chats/{chat_id}")
+    def api_delete_chat(chat_id: str) -> dict[str, Any]:
+        return {"deleted": chat_store.delete_chat(chat_id)}
+
+    @app.get("/api/terminal/recent")
+    def api_terminal_recent() -> dict[str, Any]:
+        sess = active_pty["session"]
+        return {"output": sess.recent_output() if sess else ""}
+
+    @app.websocket("/ws/terminal")
+    async def ws_terminal(websocket: WebSocket, cwd: str | None = None) -> None:
+        await websocket.accept()
+        sess = PtySession(cwd=cwd)
+        try:
+            sess.start()
+        except Exception as exc:  # noqa: BLE001
+            await websocket.send_text(f"\r\n[Terminal error: {exc}]\r\n")
+            await websocket.close()
+            return
+
+        active_pty["session"] = sess
+        loop = asyncio.get_running_loop()
+        stop_evt = threading.Event()
+
+        def _read_pty() -> None:
+            while not stop_evt.is_set() and sess.fd_master is not None:
+                try:
+                    r, _, _ = select.select([sess.fd_master], [], [], 0.1)
+                    if r:
+                        data = sess.read_chunk(4096)
+                        if not data:
+                            break
+                        asyncio.run_coroutine_threadsafe(websocket.send_bytes(data), loop)
+                except Exception:  # noqa: BLE001
+                    break
+
+        t = threading.Thread(target=_read_pty, daemon=True)
+        t.start()
+
+        try:
+            while True:
+                msg = await websocket.receive()
+                if msg.get("text") is not None:
+                    txt = msg["text"]
+                    if txt.startswith("{"):
+                        with contextlib.suppress(json.JSONDecodeError):
+                            obj = json.loads(txt)
+                            if obj.get("type") == "resize":
+                                sess.resize(int(obj.get("rows", 24)), int(obj.get("cols", 80)))
+                                continue
+                    sess.write(txt.encode("utf-8"))
+                elif msg.get("bytes") is not None:
+                    sess.write(msg["bytes"])
+        except WebSocketDisconnect:
+            pass
+        finally:
+            stop_evt.set()
+            sess.close()
+            if active_pty["session"] is sess:
+                active_pty["session"] = None
+
+    @app.post("/api/chat")
+    async def api_chat(req: ChatRequest) -> StreamingResponse:
+        st = sup.status()
+        if not st.running or st.backend_port is None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "No llama-server is running. "
+                    "Launch a model from the Switchboard or Orchestrator first."
+                ),
+            )
+
+        msgs = [dict(m) for m in req.messages]
+        if req.attachments and msgs:
+            last = msgs[-1]
+            text_ctx = []
+            img_parts = []
+            for att in req.attachments:
+                if att.kind == "text":
+                    text_ctx.append(f"\n\n--- Attached: {att.name} ---\n{att.content}")
+                elif att.kind == "image":
+                    img_parts.append({"type": "image_url", "image_url": {"url": att.content}})
+            base_text = str(last.get("content", "")) + "".join(text_ctx)
+            if img_parts:
+                last["content"] = [{"type": "text", "text": base_text}, *img_parts]
+            else:
+                last["content"] = base_text
+
+        payload = {
+            "model": st.active_model or "local",
+            "messages": msgs,
+            "temperature": req.temperature,
+            "max_tokens": req.max_tokens,
+            "stream": True,
+        }
+        url = f"http://127.0.0.1:{st.backend_port}/v1/chat/completions"
+
+        async def _stream() -> AsyncIterator[bytes]:
+            parser = ReasoningStreamParser()
+            try:
+                async with (
+                    httpx.AsyncClient(timeout=300.0) as client,
+                    client.stream("POST", url, json=payload) as resp,
+                ):
+                    if resp.status_code != 200:
+                        err = (await resp.aread()).decode("utf-8", errors="replace")
+                        yield f"data: {json.dumps({'type': 'error', 'detail': err})}\n\n".encode()
+                        return
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data: "):
+                            continue
+                        raw = line[6:].strip()
+                        if raw == "[DONE]":
+                            yield f"data: {json.dumps({'type': 'done'})}\n\n".encode()
+                            break
+                        with contextlib.suppress(json.JSONDecodeError):
+                            chunk = json.loads(raw)
+                            timings = chunk.get("timings")
+                            if isinstance(timings, dict) and "predicted_per_second" in timings:
+                                tps = round(timings["predicted_per_second"], 1)
+                                ev = {"type": "stats", "tok_s": tps}
+                                yield f"data: {json.dumps(ev)}\n\n".encode()
+                            for ch in chunk.get("choices", []):
+                                delta = ch.get("delta", {})
+                                if isinstance(delta.get("reasoning_content"), str):
+                                    ev = {"type": "reasoning", "text": delta["reasoning_content"]}
+                                    yield f"data: {json.dumps(ev)}\n\n".encode()
+                                if isinstance(delta.get("content"), str):
+                                    c_d, r_d = parser.feed(delta["content"])
+                                    if r_d:
+                                        ev_r = {"type": "reasoning", "text": r_d}
+                                        yield f"data: {json.dumps(ev_r)}\n\n".encode()
+                                    if c_d:
+                                        ev_c = {"type": "content", "text": c_d}
+                                        yield f"data: {json.dumps(ev_c)}\n\n".encode()
+            except Exception as exc:  # noqa: BLE001
+                yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)})}\n\n".encode()
+
+        return StreamingResponse(_stream(), media_type="text/event-stream")
 
     if STATIC_DIR.is_dir() and (STATIC_DIR / "index.html").is_file():
         app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")
