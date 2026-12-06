@@ -76,7 +76,23 @@ You can use any GGUF repository on Hugging Face. These trusted publishers provid
 
 ---
 
-## 5. Quick Troubleshooting
+## 5. Using Rules, Skills & External Plans (Claude / Gemini → Local Executor)
+
+You can use a larger external model (such as Claude or Gemini) for architecture and planning, while using your local MoE model inside Hannibal strictly to implement edits and run checks:
+
+1. **Set Rules & Skills (`Mission Control → Rules & Skills`)**:
+   - **Rules** (e.g. `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.agents/rules/*.md`) stay active on every message.
+   - **Skills** (`.agents/skills/*/SKILL.md`) stay off until you toggle them ON for a specific task.
+   - Click **+ Strict Executor Rule** to install a preset rule that keeps the local model focused on implementing steps and outputting complete files in fenced code blocks.
+2. **Execute Plans (`Mission Control → Implement`)**:
+   - Paste a plan or checklist from Claude or Gemini and click **Parse Checklist**.
+   - Click **Run Next ▶** (or **Run ▶** on any step) to execute it locally with **Implement Mode** enabled.
+   - Review proposed file edits with **Diff**, click **Apply** to write them to your workspace, and click **Run in Terminal** on suggested commands.
+   - Use **Fix Error → Chat** in the terminal bar if a command fails, or **Copy Handoff ↗** to copy your progress and terminal output back to Claude or Gemini.
+
+---
+
+## 6. Quick Troubleshooting
 
 - **Chat says `LOADING MODEL...`**: The model is still loading into GPU/RAM. Wait a few seconds until it turns `READY`.
 - **Out of memory / slow generation**: Pick a smaller quant (e.g., `Q3_K_M` instead of `Q4_K_M`) or lower **Ctx** from `16K` to `8K` or `4K`.

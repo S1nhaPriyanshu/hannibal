@@ -39,6 +39,12 @@ hannibal config add-model my-moe /path/to/model.gguf --mmproj /path/to/mmproj.gg
 ```bash
 hannibal ui
 ```
-- **My Local Models**: Click any registered model to inspect its layers and solve optimal offload flags, then click **Launch** to start `llama-server`.
-- **HF Repo / Local File**: Paste any Hugging Face `owner/repo` or URL to inspect and plan before downloading.
-- **Scan Local Folder**: Scan any directory on disk for `.gguf` files.
+- **Left Sidebar**: Manage **Conversations**, browse/attach files in **Workspace**, and select or add **My Models**.
+- **Center Pane**: **Agent Chatbox** (drag-and-drop files/images, `/` commands, `@terminal`) and **Integrated PTY Terminal** (`Fix Error → Chat`).
+- **Right Mission Control**: **Switchboard** (inspect, plan, download GGUF quants), **Orchestrator** (live `llama-server` status & logs), **Rules & Skills**, **Implement** (external plan checklist, diff preview & apply), **Preview**, and **Guide** (searchable tools & glossary).
+
+## 5. Build Standalone Executable
+```bash
+python scripts/build_standalone.py
+./scripts/install_desktop_entry.sh
+```

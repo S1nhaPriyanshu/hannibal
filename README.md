@@ -7,7 +7,8 @@
 - **3-Strategy Hybrid MoE Solver:** Evaluates `Full GPU`, `Layer Split (-ncmoe)`, and `GPU LRU Cache (--moe-cache-mib)` against per-GPU `1024 MiB` safety margins, multi-GPU `--tensor-split`, and host-RAM thrash limits (`fit` / `tight` / `thrash`).
 - **Closed-Loop Auto-Tuner:** Sweeps feasible `llama-bench` configurations with live `/proc/<pid>/stat` `majflt/s` thrash rejection and saves winning profiles by hardware fingerprint.
 - **Hot-Swap Proxy & MCP Server:** Single-slot OpenAI (`/v1/chat/completions`) and Anthropic (`/v1/messages`) proxy with universal reasoning-token extraction, plus a stdio MCP server.
-- **Standalone Desktop Studio:** Native `pywebview` / Qt6 desktop window (*The Brass Cartographer's Switchboard*) with rotary dials, LED VU meters, 3D-tilting layer cards, procedural Web Audio SFX, an integrated Hugging Face GGUF model downloader, and a built-in Beginner's Guide & Model Resources hub.
+- **3-Pane Standalone Desktop Studio:** Native `pywebview` / Qt6 workbench (*The Brass Cartographer's Switchboard*) with Agent Chatbox (files & images), Workspace Explorer, integrated PTY Terminal, in-app Hugging Face GGUF downloader, and built-in Beginner's Guide & searchable Glossary.
+- **Rules, Skills & Local Implementation Workbench:** Antigravity-compatible Rules (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.agents/rules/*.md`) and Skills (`.agents/skills/*/SKILL.md`), plus an **Implement** tab to paste plans from Claude or Gemini, run steps locally, preview unified diffs, apply file edits safely, run terminal commands, and copy handoff packets back to external planners.
 
 ## Architecture
 
@@ -28,6 +29,11 @@ flowchart LR
 pipx install "hannibal-moe[desktop]"
 # or CLI/headless only:
 pipx install hannibal-moe
+```
+
+To build a standalone native desktop executable from source:
+```bash
+python scripts/build_standalone.py
 ```
 
 ## Quick Start
