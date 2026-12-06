@@ -7,7 +7,7 @@
 - **3-Strategy Hybrid MoE Solver:** Evaluates `Full GPU`, `Layer Split (-ncmoe)`, and `GPU LRU Cache (--moe-cache-mib)` against per-GPU `1024 MiB` safety margins, multi-GPU `--tensor-split`, and host-RAM thrash limits (`fit` / `tight` / `thrash`).
 - **Closed-Loop Auto-Tuner:** Sweeps feasible `llama-bench` configurations with live `/proc/<pid>/stat` `majflt/s` thrash rejection and saves winning profiles by hardware fingerprint.
 - **Hot-Swap Proxy & MCP Server:** Single-slot OpenAI (`/v1/chat/completions`) and Anthropic (`/v1/messages`) proxy with universal reasoning-token extraction, plus a stdio MCP server.
-- **Standalone Desktop Studio:** Native `pywebview` / Qt6 desktop window (*The Brass Cartographer's Switchboard*) with rotary dials, LED VU meters, 3D-tilting layer cards, and procedural Web Audio SFX.
+- **Standalone Desktop Studio:** Native `pywebview` / Qt6 desktop window (*The Brass Cartographer's Switchboard*) with rotary dials, LED VU meters, 3D-tilting layer cards, procedural Web Audio SFX, an integrated Hugging Face GGUF model downloader, and a built-in Beginner's Guide & Model Resources hub.
 
 ## Architecture
 
@@ -40,6 +40,7 @@ hannibal ui
 ```
 
 ## Documentation
+- [Beginner's Guide & Model Download Resources](docs/BEGINNER_GUIDE.md)
 - [Getting Started](docs/GETTING_STARTED.md)
 - [CLI Reference](docs/CLI_REFERENCE.md)
 - [Architecture](docs/ARCHITECTURE.md)

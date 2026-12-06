@@ -8,9 +8,11 @@ import json
 import select
 import sys
 import threading
+import webbrowser
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -20,11 +22,14 @@ from pydantic import BaseModel
 
 from hannibal.autotune import ProfileStore
 from hannibal.cli import BadInputError, NetworkRangeError, _load_header_for_ref
-from hannibal.config import load_user_config
+from hannibal.config import LocalModelEntry, load_user_config, save_user_config
+from hannibal.gguf.downloader import ModelDownloadManager
 from hannibal.gguf.geometry import build_geometry
+from hannibal.gguf.hf import list_quants
 from hannibal.gguf.kv import kv_cache_bytes
 from hannibal.probe import probe_system
 from hannibal.proxy.reasoning import ReasoningStreamParser
+from hannibal.runtime.downloader import install_llama_runtime
 from hannibal.runtime.supervisor import LlamaSupervisor
 from hannibal.solver import SolverOptions, solve
 from hannibal.solver.models import WorkloadProfile
@@ -121,6 +126,37 @@ class ChatRequest(BaseModel):
     max_tokens: int = 2048
 
 
+class DownloadModelRequest(BaseModel):
+    """Request payload for ``POST /api/models/download``."""
+
+    repo_id: str
+    quant: str
+    revision: str = "main"
+    files: list[str] | None = None
+    total_bytes: int = 0
+    mmproj_file: str | None = None
+
+
+class AddLocalModelRequest(BaseModel):
+    """Request payload for ``POST /api/local-models/add``."""
+
+    path: str
+    alias: str | None = None
+    mmproj: str | None = None
+
+
+class RuntimeInstallRequest(BaseModel):
+    """Request payload for ``POST /api/runtime/install``."""
+
+    backend: str = "auto"
+
+
+class OpenUrlRequest(BaseModel):
+    """Request payload for ``POST /api/open-url``."""
+
+    url: str
+
+
 def _scan_gguf_dir(root: Path, max_depth: int = 4) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     root_resolved = root.resolve()
@@ -144,12 +180,24 @@ def _scan_gguf_dir(root: Path, max_depth: int = 4) -> list[dict[str, Any]]:
     return results
 
 
-def create_web_app(supervisor: LlamaSupervisor | None = None) -> FastAPI:
+def create_web_app(
+    supervisor: LlamaSupervisor | None = None,
+    config_path: Path | None = None,
+    download_manager: ModelDownloadManager | None = None,
+) -> FastAPI:
     """Create the Hannibal Web UI FastAPI application."""
     app = FastAPI(title="Hannibal Studio")
     sup = supervisor or LlamaSupervisor()
+    dl_mgr = download_manager or ModelDownloadManager(config_path=config_path)
     chat_store = ChatStore()
     active_pty: dict[str, PtySession | None] = {"session": None}
+    runtime_lock = threading.Lock()
+    runtime_install_state: dict[str, Any] = {
+        "status": "idle",
+        "backend": None,
+        "path": None,
+        "error": None,
+    }
 
     @app.get("/api/probe")
     def api_probe(bench: bool = False) -> dict[str, Any]:
@@ -248,7 +296,7 @@ def create_web_app(supervisor: LlamaSupervisor | None = None) -> FastAPI:
 
     @app.get("/api/local-models")
     def api_local_models() -> JSONResponse:
-        cfg = load_user_config()
+        cfg = load_user_config(config_path)
         seen_paths: set[str] = set()
         models: list[dict[str, Any]] = []
         for alias, entry in cfg.models.items():
@@ -285,6 +333,148 @@ def create_web_app(supervisor: LlamaSupervisor | None = None) -> FastAPI:
                         }
                     )
         return JSONResponse({"models": models})
+
+    @app.post("/api/local-models/add")
+    def api_local_models_add(req: AddLocalModelRequest) -> JSONResponse:
+        target = Path(req.path).expanduser()
+        if not target.exists():
+            raise HTTPException(status_code=400, detail=f"Path not found: {req.path}")
+        resolved = target.resolve()
+        cfg = load_user_config(config_path)
+
+        if resolved.is_dir():
+            dir_str = str(resolved)
+            if dir_str not in cfg.model_dirs:
+                cfg.model_dirs.append(dir_str)
+                save_user_config(cfg, config_path)
+            return JSONResponse({"kind": "dir", "path": dir_str})
+
+        if not resolved.is_file() or resolved.suffix.lower() != ".gguf":
+            raise HTTPException(
+                status_code=400,
+                detail="Please provide a .gguf file or a folder containing .gguf models.",
+            )
+
+        alias = (req.alias or "").strip() or resolved.stem
+        mmproj_path = req.mmproj
+        if not mmproj_path:
+            sibling = next(
+                (
+                    p
+                    for p in sorted(resolved.parent.glob("*.gguf"))
+                    if "mmproj" in p.name.lower() and p.is_file()
+                ),
+                None,
+            )
+            if sibling is not None:
+                mmproj_path = str(sibling)
+
+        cfg.models[alias] = LocalModelEntry(
+            alias=alias,
+            path=str(resolved),
+            mmproj=mmproj_path,
+        )
+        save_user_config(cfg, config_path)
+        return JSONResponse(
+            {
+                "kind": "file",
+                "alias": alias,
+                "path": str(resolved),
+                "mmproj": mmproj_path,
+            }
+        )
+
+    @app.delete("/api/local-models/{alias}")
+    def api_local_models_delete(alias: str) -> JSONResponse:
+        cfg = load_user_config(config_path)
+        existed = alias in cfg.models
+        if existed:
+            del cfg.models[alias]
+            save_user_config(cfg, config_path)
+        return JSONResponse({"deleted": existed})
+
+    @app.post("/api/models/download")
+    def api_models_download(req: DownloadModelRequest) -> JSONResponse:
+        files = list(req.files or [])
+        total_bytes = req.total_bytes
+        if not files:
+            try:
+                listing = list_quants(req.repo_id, revision=req.revision)
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+            match = next(
+                (q for q in listing.quants if q.label.lower() == req.quant.lower()),
+                None,
+            )
+            if match is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Quant {req.quant!r} not found in {req.repo_id}.",
+                )
+            files = match.files
+            total_bytes = match.total_bytes
+
+        job = dl_mgr.start_download(
+            repo_id=req.repo_id,
+            quant=req.quant,
+            files=files,
+            total_bytes=total_bytes,
+            revision=req.revision,
+            mmproj_file=req.mmproj_file,
+        )
+        return JSONResponse(job.model_dump())
+
+    @app.get("/api/models/downloads")
+    def api_models_downloads() -> JSONResponse:
+        return JSONResponse({"jobs": [j.model_dump() for j in dl_mgr.list_jobs()]})
+
+    @app.post("/api/models/downloads/{job_id}/cancel")
+    def api_models_download_cancel(job_id: str) -> JSONResponse:
+        return JSONResponse({"cancelled": dl_mgr.cancel_job(job_id)})
+
+    @app.post("/api/runtime/install")
+    def api_runtime_install(req: RuntimeInstallRequest) -> JSONResponse:
+        with runtime_lock:
+            if runtime_install_state["status"] == "installing":
+                return JSONResponse(dict(runtime_install_state))
+            runtime_install_state.update(
+                {"status": "installing", "backend": req.backend, "path": None, "error": None}
+            )
+
+        def _worker() -> None:
+            try:
+                server_path = install_llama_runtime(backend=req.backend)
+                cfg = load_user_config(config_path)
+                cfg.llama_server_path = str(server_path)
+                save_user_config(cfg, config_path)
+                sup.server_path = server_path
+                with runtime_lock:
+                    runtime_install_state.update(
+                        {"status": "done", "path": str(server_path), "error": None}
+                    )
+            except Exception as exc:  # noqa: BLE001
+                with runtime_lock:
+                    runtime_install_state.update({"status": "error", "error": str(exc)})
+
+        threading.Thread(target=_worker, daemon=True).start()
+        with runtime_lock:
+            return JSONResponse(dict(runtime_install_state))
+
+    @app.get("/api/runtime/install-status")
+    def api_runtime_install_status() -> JSONResponse:
+        with runtime_lock:
+            return JSONResponse(dict(runtime_install_state))
+
+    @app.post("/api/open-url")
+    def api_open_url(req: OpenUrlRequest) -> JSONResponse:
+        parsed = urlparse(req.url.strip())
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise HTTPException(
+                status_code=400,
+                detail="Only valid http:// or https:// URLs can be opened.",
+            )
+        webbrowser.open(req.url.strip())
+        return JSONResponse({"opened": True, "url": req.url.strip()})
 
     @app.post("/api/launch")
     def api_launch(req: LaunchRequest) -> dict[str, Any]:
@@ -392,6 +582,8 @@ def create_web_app(supervisor: LlamaSupervisor | None = None) -> FastAPI:
         try:
             while True:
                 msg = await websocket.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    break
                 if msg.get("text") is not None:
                     txt = msg["text"]
                     if txt.startswith("{"):

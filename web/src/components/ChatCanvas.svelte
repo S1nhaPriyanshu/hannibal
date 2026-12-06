@@ -19,6 +19,7 @@
   let showSlash = $derived(inputText.startsWith('/'));
 
   const slashCmds = [
+    { cmd: '/guide', desc: 'Open Beginner Guide & Model Resources' },
     { cmd: '/clear', desc: 'Clear current conversation' },
     { cmd: '/terminal', desc: 'Toggle integrated terminal' },
     { cmd: '/switchboard', desc: 'Open Switchboard pane' },
@@ -149,7 +150,6 @@
 
 <section
   class="chat-canvas switchboard-panel"
-  role="region"
   aria-label="Chat dropzone"
   ondragover={(e) => e.preventDefault()}
   ondrop={handleDrop}

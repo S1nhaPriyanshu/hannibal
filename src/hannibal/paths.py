@@ -42,3 +42,10 @@ def get_runtime_dir() -> Path:
     path = get_data_dir() / "runtime"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def get_models_dir() -> Path:
+    """Return the directory where downloaded GGUF models are stored."""
+    path = get_data_dir() / "models"
+    path.mkdir(parents=True, exist_ok=True)
+    return path

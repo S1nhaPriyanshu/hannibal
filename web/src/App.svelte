@@ -10,6 +10,7 @@
   import Sidebar from './components/Sidebar.svelte';
   import ChatCanvas from './components/ChatCanvas.svelte';
   import TerminalPane from './components/TerminalPane.svelte';
+  import GuideModal from './components/GuideModal.svelte';
   import {
     playArcadeThump,
     playMechanicalClick,
@@ -26,14 +27,18 @@
   let showSidebar = $state(true);
   let showTerminal = $state(true);
   let showMission = $state(true);
+  let showGuide = $state(false);
   let missionTab = $state('switchboard'); // 'switchboard' | 'orchestrator' | 'preview'
 
-  // Hardware & Models
+  // Hardware, Models & Downloads
   let probe = $state(null);
   let localModels = $state([]);
   let serverStatus = $state(null);
   let serverLogs = $state([]);
   let launching = $state(false);
+  let downloadJobs = $state([]);
+  let includeMmproj = $state(false);
+  let runtimeInstall = $state({ status: 'idle', error: null, path: null });
 
   // Chat & Workspace
   let chats = $state([]);
@@ -95,11 +100,12 @@
 
   onMount(async () => {
     try {
-      const [probeRes, localRes, statusRes, chatsRes] = await Promise.all([
+      const [probeRes, localRes, statusRes, chatsRes, dlRes] = await Promise.all([
         fetch('/api/probe'),
         fetch('/api/local-models'),
         fetch('/api/status'),
         fetch('/api/chats'),
+        fetch('/api/models/downloads'),
       ]);
       if (probeRes.ok) probe = await probeRes.json();
       if (localRes.ok) {
@@ -108,6 +114,7 @@
       }
       if (statusRes.ok) serverStatus = await statusRes.json();
       if (chatsRes.ok) chats = await chatsRes.json();
+      if (dlRes.ok) downloadJobs = (await dlRes.json()).jobs || [];
     } catch (e) {
       errorMsg = String(e);
     }
@@ -118,9 +125,130 @@
         if (stRes.ok) serverStatus = await stRes.json();
         if (lgRes.ok) serverLogs = (await lgRes.json()).lines || [];
       }
+      if (downloadJobs.some((j) => j.status === 'queued' || j.status === 'downloading')) {
+        const prevActive = downloadJobs.filter((j) => j.status === 'queued' || j.status === 'downloading').map((j) => j.job_id);
+        const dlRes = await fetch('/api/models/downloads');
+        if (dlRes.ok) {
+          downloadJobs = (await dlRes.json()).jobs || [];
+          const newlyDone = downloadJobs.some((j) => prevActive.includes(j.job_id) && j.status === 'done');
+          if (newlyDone) {
+            playSuccessChime();
+            await refreshLocalModels();
+          }
+        }
+      }
+      if (runtimeInstall.status === 'installing') {
+        const rtRes = await fetch('/api/runtime/install-status');
+        if (rtRes.ok) {
+          runtimeInstall = await rtRes.json();
+          if (runtimeInstall.status === 'done') {
+            playSuccessChime();
+            const pRes = await fetch('/api/probe');
+            if (pRes.ok) probe = await pRes.json();
+          }
+        }
+      }
     }, 1200);
     return () => clearInterval(timer);
   });
+
+  function isLocalRef(ref) {
+    const s = (ref || '').trim();
+    if (!s) return false;
+    if (s.includes('://')) return false;
+    return (
+      s.startsWith('/') ||
+      s.startsWith('~') ||
+      s.startsWith('./') ||
+      s.startsWith('../') ||
+      /^[A-Za-z]:\\/.test(s) ||
+      s.toLowerCase().endsWith('.gguf')
+    );
+  }
+
+  async function refreshLocalModels() {
+    const localRes = await fetch('/api/local-models');
+    if (localRes.ok) {
+      localModels = (await localRes.json()).models || [];
+    }
+  }
+
+  async function addLocalModel(path, alias) {
+    playMechanicalClick();
+    errorMsg = '';
+    const res = await fetch('/api/local-models/add', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, alias }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      errorMsg = data.detail || 'Failed to add model';
+      playThrashBuzz();
+      return;
+    }
+    await refreshLocalModels();
+    playSuccessChime();
+  }
+
+  async function removeLocalModel(alias) {
+    playMechanicalClick();
+    await fetch(`/api/local-models/${encodeURIComponent(alias)}`, { method: 'DELETE' });
+    await refreshLocalModels();
+  }
+
+  async function startModelDownload(repoId, quant, files = null, totalBytes = 0) {
+    playArcadeThump();
+    errorMsg = '';
+    const mmprojFile =
+      includeMmproj && listing?.projectors?.length
+        ? listing.projectors[0].files[0]
+        : null;
+    const res = await fetch('/api/models/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        repo_id: repoId,
+        quant,
+        files,
+        total_bytes: totalBytes,
+        mmproj_file: mmprojFile,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      errorMsg = data.detail || 'Download failed to start';
+      playThrashBuzz();
+      return;
+    }
+    downloadJobs = [...downloadJobs, data];
+  }
+
+  async function cancelDownload(jobId) {
+    playMechanicalClick();
+    await fetch(`/api/models/downloads/${jobId}/cancel`, { method: 'POST' });
+    const dlRes = await fetch('/api/models/downloads');
+    if (dlRes.ok) downloadJobs = (await dlRes.json()).jobs || [];
+  }
+
+  async function installRuntime() {
+    playArcadeThump();
+    const res = await fetch('/api/runtime/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backend: 'auto' }),
+    });
+    if (res.ok) runtimeInstall = await res.json();
+  }
+
+  async function openExternalUrl(url) {
+    playMechanicalClick();
+    await fetch('/api/open-url', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+  }
 
   async function loadWorkspace(dirPath) {
     if (!dirPath.trim()) return;
@@ -336,6 +464,7 @@
 
   function handleSlash(cmd) {
     if (cmd === '/clear') newChat();
+    else if (cmd === '/guide') showGuide = true;
     else if (cmd === '/terminal') showTerminal = !showTerminal;
     else if (cmd === '/switchboard') {
       showMission = true;
@@ -363,6 +492,16 @@
       </button>
       <button class="btn-keycap" class:active={showMission} onclick={() => (showMission = !showMission)}>
         Mission Control
+      </button>
+      <button
+        class="btn-keycap"
+        class:active={showGuide}
+        onclick={() => {
+          playMechanicalClick();
+          showGuide = true;
+        }}
+      >
+        Guide &amp; Resources
       </button>
       <button class="btn-keycap" onclick={toggleMute}>
         {sfxMuted ? 'SFX: OFF' : 'SFX: ON'}
@@ -413,6 +552,7 @@
         {chats}
         {activeChatId}
         {localModels}
+        activeModelPath={refInput}
         bind:workspaceRoot
         {workspaceTree}
         onNewChat={newChat}
@@ -422,6 +562,9 @@
         onCreateEntry={createEntry}
         onPreviewFile={previewFile}
         onAttachFile={attachWorkspaceFile}
+        onAddLocalModel={addLocalModel}
+        onRemoveLocalModel={removeLocalModel}
+        onOpenGuide={() => (showGuide = true)}
         onSelectModel={(m) => {
           refInput = m.path;
           selectedMmproj = m.mmproj || null;
@@ -495,11 +638,63 @@
           </div>
 
           {#if listing}
-            <div class="quants-list">
-              {#each listing.quants as q}
-                <button class="btn-keycap sm" onclick={() => { quantInput = q.label; runInspectAndPlan(q.label); }}>
-                  {q.label} ({(q.total_bytes / 1024 ** 3).toFixed(1)}G)
-                </button>
+            <div class="recessed-box">
+              <div class="row between">
+                <span class="group-lbl">{listing.repo_id}</span>
+                {#if listing.projectors?.length}
+                  <label class="mmproj-chk">
+                    <input type="checkbox" bind:checked={includeMmproj} />
+                    Include Vision (mmproj)
+                  </label>
+                {/if}
+              </div>
+              <div class="quants-table">
+                {#each listing.quants as q}
+                  <div class="quant-row">
+                    <span class="quant-lbl">{q.label} <small>({(q.total_bytes / 1024 ** 3).toFixed(1)}G)</small></span>
+                    <div class="row">
+                      <button class="btn-keycap sm" onclick={() => { quantInput = q.label; runInspectAndPlan(q.label); }}>
+                        Plan
+                      </button>
+                      <button class="btn-arcade sm" onclick={() => startModelDownload(listing.repo_id, q.label, q.files, q.total_bytes)}>
+                        Download
+                      </button>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          {#if downloadJobs.length}
+            <div class="recessed-box">
+              <span class="group-lbl">Model Downloads</span>
+              {#each downloadJobs as job}
+                <div class="dl-item">
+                  <div class="row between">
+                    <small><strong>{job.repo_id.split('/').pop()}</strong> · {job.quant}</small>
+                    <small>{job.status.toUpperCase()} ({job.pct}%)</small>
+                  </div>
+                  <div class="dl-bar"><div class="dl-fill" style="width: {job.pct}%"></div></div>
+                  <div class="row between">
+                    <small>{(job.bytes_downloaded / 1024 ** 3).toFixed(2)} / {(job.total_bytes / 1024 ** 3).toFixed(2)} GiB</small>
+                    {#if job.status === 'queued' || job.status === 'downloading'}
+                      <button class="btn-keycap sm" onclick={() => cancelDownload(job.job_id)}>Cancel</button>
+                    {:else if job.status === 'done' && job.saved_path}
+                      <button
+                        class="btn-arcade sm"
+                        onclick={() => {
+                          refInput = job.saved_path;
+                          selectedMmproj = job.saved_mmproj || null;
+                          quantInput = '';
+                          runInspectAndPlan('');
+                        }}
+                      >
+                        Select
+                      </button>
+                    {/if}
+                  </div>
+                </div>
               {/each}
             </div>
           {/if}
@@ -534,9 +729,13 @@
                 <code>llama-server {cand.cli_args.join(' ')}</code>
                 <div class="row">
                   <button class="btn-keycap sm" onclick={() => copyCmd(cand.cli_args)}>{copied ? 'Copied' : 'Copy'}</button>
-                  {#if refInput.endsWith('.gguf') || refInput.includes('/')}
+                  {#if isLocalRef(refInput)}
                     <button class="btn-arcade sm-btn" onclick={() => launchModel(cand)} disabled={launching}>
                       {launching ? '...' : 'Launch'}
+                    </button>
+                  {:else if quantInput}
+                    <button class="btn-arcade sm-btn" onclick={() => startModelDownload(refInput, quantInput)}>
+                      Download to My Models
                     </button>
                   {/if}
                 </div>
@@ -601,6 +800,23 @@
       </aside>
     {/if}
   </div>
+
+  <GuideModal
+    open={showGuide}
+    {probe}
+    {runtimeInstall}
+    onClose={() => (showGuide = false)}
+    onInstallRuntime={installRuntime}
+    onOpenExternal={openExternalUrl}
+    onInspectRepo={(repoId) => {
+      refInput = repoId;
+      quantInput = '';
+      selectedMmproj = null;
+      showMission = true;
+      missionTab = 'switchboard';
+      runInspectAndPlan('');
+    }}
+  />
 </div>
 
 <style>
@@ -621,7 +837,13 @@
   .short { width: 85px; }
   input { background: var(--panel-recessed); color: var(--parchment); border: 1.5px solid var(--brass-dark); border-radius: 4px; padding: 0.35rem 0.5rem; font-size: 0.85rem; }
   .dial-deck { display: flex; gap: 0.85rem; align-items: center; flex-wrap: wrap; }
-  .quants-list { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+  .quants-table { display: flex; flex-direction: column; gap: 0.35rem; max-height: 220px; overflow-y: auto; }
+  .quant-row { display: flex; justify-content: space-between; align-items: center; gap: 0.4rem; padding: 0.25rem 0; border-bottom: 1px solid rgba(212, 175, 90, 0.14); }
+  .quant-lbl { font-size: 0.8rem; color: var(--parchment); }
+  .mmproj-chk { font-size: 0.75rem; display: flex; align-items: center; gap: 0.3rem; color: var(--parchment-dim); }
+  .dl-item { display: flex; flex-direction: column; gap: 0.25rem; border-top: 1px solid rgba(212, 175, 90, 0.18); padding-top: 0.35rem; }
+  .dl-bar { height: 6px; background: #070d0b; border: 1px solid var(--brass-dark); border-radius: 3px; overflow: hidden; }
+  .dl-fill { height: 100%; background: var(--phosphor); transition: width 0.2s ease; }
   .recessed-box { background: var(--panel-recessed); border: 1.5px solid var(--brass-dark); padding: 0.55rem 0.7rem; border-radius: 5px; display: flex; flex-direction: column; gap: 0.4rem; }
   .group-lbl { font-family: var(--font-pixel); font-size: 0.74rem; color: var(--brass); }
   .cmd-box { display: flex; flex-direction: column; align-items: stretch; gap: 0.55rem; padding: 0.65rem 0.75rem; font-size: 0.88rem; }
