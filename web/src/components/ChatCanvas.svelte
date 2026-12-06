@@ -7,9 +7,16 @@
     serverRunning = false,
     serverHealthy = false,
     activeModel = null,
+    workspaceRoot = '',
+    implementationMode = $bindable(false),
+    activePlan = '',
+    activeRulesCount = 0,
+    activeSkillsCount = 0,
+    pendingPrompt = $bindable(null),
     onSaveChat = () => {},
     onSlashCommand = () => {},
     onRequestAttachTerminal = () => {},
+    onAssistantDone = () => {},
   } = $props();
 
   let inputText = $state('');
@@ -18,6 +25,14 @@
   let lastTokS = $state(null);
   let showSlash = $derived(inputText.startsWith('/'));
 
+  $effect(() => {
+    if (pendingPrompt) {
+      const prompt = pendingPrompt;
+      pendingPrompt = null;
+      inputText = prompt;
+      sendMessage();
+    }
+  });
   const slashCmds = [
     { cmd: '/guide', desc: 'Open Beginner Guide & Model Resources' },
     { cmd: '/clear', desc: 'Clear current conversation' },
@@ -96,7 +111,14 @@
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: apiMsgs, attachments: reqAttachments }),
+        body: JSON.stringify({
+          messages: apiMsgs,
+          attachments: reqAttachments,
+          workspace_root: workspaceRoot || null,
+          use_customizations: true,
+          implementation_mode: implementationMode,
+          active_plan: activePlan || null,
+        }),
         signal: abortCtrl.signal,
       });
       if (!res.ok) {
@@ -131,6 +153,7 @@
       }
       playSuccessChime();
       onSaveChat();
+      onAssistantDone(messages[aIdx].content);
     } catch (e) {
       if (e.name !== 'AbortError') {
         messages[aIdx].content += `\n[Error: ${e.message}]`;
@@ -167,9 +190,27 @@
         {/if}
       </span>
     </div>
-    {#if lastTokS !== null}
-      <span class="tok-badge">{lastTokS} tok/s</span>
-    {/if}
+    <div class="row-head">
+      {#if activeRulesCount || activeSkillsCount}
+        <span class="ctx-pill" title="Active Rules and Skills injected into every message">
+          {activeRulesCount}R · {activeSkillsCount}S
+        </span>
+      {/if}
+      <button
+        class="btn-keycap xs"
+        class:active={implementationMode}
+        onclick={() => {
+          playMechanicalClick();
+          implementationMode = !implementationMode;
+        }}
+        title="Enforce strict plan-execution & file-block output for diff/apply"
+      >
+        {implementationMode ? 'Implement: ON' : 'Implement: OFF'}
+      </button>
+      {#if lastTokS !== null}
+        <span class="tok-badge">{lastTokS} tok/s</span>
+      {/if}
+    </div>
   </div>
 
   <div class="chat-scroll">

@@ -34,6 +34,17 @@ from hannibal.runtime.supervisor import LlamaSupervisor
 from hannibal.solver import SolverOptions, solve
 from hannibal.solver.models import WorkloadProfile
 from hannibal.web.chats import ChatRecord, ChatStore
+from hannibal.web.customizations import (
+    STRICT_EXECUTOR_RULE_CONTENT,
+    STRICT_EXECUTOR_RULE_NAME,
+    CustomizationStore,
+)
+from hannibal.web.executor import (
+    apply_file_edit,
+    build_planner_handoff,
+    parse_plan_steps,
+    preview_file_diff,
+)
 from hannibal.web.terminal import PtySession
 from hannibal.web.workspace import create_workspace_entry, list_workspace_tree, read_workspace_file
 
@@ -124,6 +135,72 @@ class ChatRequest(BaseModel):
     attachments: list[ChatAttachment] = []
     temperature: float = 0.7
     max_tokens: int = 2048
+    workspace_root: str | None = None
+    use_customizations: bool = True
+    implementation_mode: bool = False
+    active_plan: str | None = None
+
+
+class SaveCustomizationRequest(BaseModel):
+    """Request payload for ``POST /api/customizations/save``."""
+
+    kind: str
+    name: str
+    description: str = ""
+    content: str
+    scope: str = "global"
+    workspace_root: str | None = None
+
+
+class ToggleCustomizationRequest(BaseModel):
+    """Request payload for ``POST /api/customizations/toggle``."""
+
+    id: str
+    kind: str
+    enabled: bool
+
+
+class DeleteCustomizationRequest(BaseModel):
+    """Request payload for ``POST /api/customizations/delete``."""
+
+    path: str
+    workspace_root: str | None = None
+
+
+class ExecutorPresetRequest(BaseModel):
+    """Request payload for ``POST /api/customizations/install-executor-preset``."""
+
+    scope: str = "global"
+    workspace_root: str | None = None
+
+
+class PlanParseRequest(BaseModel):
+    """Request payload for ``POST /api/plan/parse``."""
+
+    markdown: str
+
+
+class PlanHandoffRequest(BaseModel):
+    """Request payload for ``POST /api/plan/handoff``."""
+
+    workspace_root: str | None = None
+    plan_text: str = ""
+    steps: list[dict[str, Any]] = []
+    rules_summary: list[str] = []
+
+
+class WorkspaceDiffRequest(BaseModel):
+    """Request payload for ``POST /api/workspace/diff`` and ``/api/workspace/apply``."""
+
+    root: str
+    rel_path: str
+    content: str
+
+
+class TerminalRunRequest(BaseModel):
+    """Request payload for ``POST /api/terminal/run``."""
+
+    command: str
 
 
 class DownloadModelRequest(BaseModel):
@@ -184,11 +261,13 @@ def create_web_app(
     supervisor: LlamaSupervisor | None = None,
     config_path: Path | None = None,
     download_manager: ModelDownloadManager | None = None,
+    customizations_dir: Path | None = None,
 ) -> FastAPI:
     """Create the Hannibal Web UI FastAPI application."""
     app = FastAPI(title="Hannibal Studio")
     sup = supervisor or LlamaSupervisor()
     dl_mgr = download_manager or ModelDownloadManager(config_path=config_path)
+    custom_store = CustomizationStore(base_dir=customizations_dir)
     chat_store = ChatStore()
     active_pty: dict[str, PtySession | None] = {"session": None}
     runtime_lock = threading.Lock()
@@ -549,6 +628,113 @@ def create_web_app(
         sess = active_pty["session"]
         return {"output": sess.recent_output() if sess else ""}
 
+    @app.post("/api/terminal/run")
+    def api_terminal_run(req: TerminalRunRequest) -> JSONResponse:
+        sess = active_pty["session"]
+        if sess is None or sess.fd_master is None:
+            raise HTTPException(
+                status_code=400,
+                detail="No active terminal session. Open the Terminal pane first.",
+            )
+        cmd_bytes = (req.command.rstrip("\r\n") + "\n").encode("utf-8")
+        sess.write(cmd_bytes)
+        return JSONResponse({"sent": True})
+
+    @app.get("/api/customizations")
+    def api_customizations(workspace: str | None = None) -> JSONResponse:
+        items = custom_store.discover(workspace_root=workspace)
+        _, active_rules, active_skills, est_tokens = custom_store.build_system_prompt(
+            workspace_root=workspace
+        )
+        return JSONResponse(
+            {
+                "items": [it.model_dump() for it in items],
+                "active_rules": active_rules,
+                "active_skills": active_skills,
+                "estimated_tokens": est_tokens,
+            }
+        )
+
+    @app.post("/api/customizations/save")
+    def api_customizations_save(req: SaveCustomizationRequest) -> JSONResponse:
+        if req.kind not in ("rule", "skill"):
+            raise HTTPException(status_code=400, detail="kind must be 'rule' or 'skill'")
+        if req.scope not in ("global", "workspace"):
+            raise HTTPException(status_code=400, detail="scope must be 'global' or 'workspace'")
+        try:
+            item = custom_store.save_item(
+                kind=req.kind,  # type: ignore[arg-type]
+                name=req.name,
+                content=req.content,
+                description=req.description,
+                scope=req.scope,  # type: ignore[arg-type]
+                workspace_root=req.workspace_root,
+            )
+            return JSONResponse(item.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/customizations/toggle")
+    def api_customizations_toggle(req: ToggleCustomizationRequest) -> JSONResponse:
+        if req.kind not in ("rule", "skill"):
+            raise HTTPException(status_code=400, detail="kind must be 'rule' or 'skill'")
+        custom_store.set_enabled(req.id, req.kind, req.enabled)  # type: ignore[arg-type]
+        return JSONResponse({"ok": True})
+
+    @app.post("/api/customizations/delete")
+    def api_customizations_delete(req: DeleteCustomizationRequest) -> JSONResponse:
+        try:
+            deleted = custom_store.delete_item(req.path, workspace_root=req.workspace_root)
+            return JSONResponse({"deleted": deleted})
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/customizations/install-executor-preset")
+    def api_customizations_install_executor(req: ExecutorPresetRequest) -> JSONResponse:
+        scope = req.scope if req.scope in ("global", "workspace") else "global"
+        try:
+            item = custom_store.save_item(
+                kind="rule",
+                name=STRICT_EXECUTOR_RULE_NAME,
+                content=STRICT_EXECUTOR_RULE_CONTENT,
+                scope=scope,  # type: ignore[arg-type]
+                workspace_root=req.workspace_root,
+            )
+            return JSONResponse(item.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/plan/parse")
+    def api_plan_parse(req: PlanParseRequest) -> JSONResponse:
+        return JSONResponse({"steps": parse_plan_steps(req.markdown)})
+
+    @app.post("/api/plan/handoff")
+    def api_plan_handoff(req: PlanHandoffRequest) -> JSONResponse:
+        sess = active_pty["session"]
+        term_out = sess.recent_output() if sess else ""
+        md = build_planner_handoff(
+            workspace_root=req.workspace_root,
+            plan_text=req.plan_text,
+            steps=req.steps,
+            terminal_output=term_out,
+            rules_summary=req.rules_summary,
+        )
+        return JSONResponse({"markdown": md})
+
+    @app.post("/api/workspace/diff")
+    def api_workspace_diff(req: WorkspaceDiffRequest) -> JSONResponse:
+        try:
+            return JSONResponse(preview_file_diff(req.root, req.rel_path, req.content))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/workspace/apply")
+    def api_workspace_apply(req: WorkspaceDiffRequest) -> JSONResponse:
+        try:
+            return JSONResponse(apply_file_edit(req.root, req.rel_path, req.content))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.websocket("/ws/terminal")
     async def ws_terminal(websocket: WebSocket, cwd: str | None = None) -> None:
         await websocket.accept()
@@ -621,6 +807,17 @@ def create_web_app(
             )
 
         msgs = [dict(m) for m in req.messages]
+        if req.use_customizations or req.implementation_mode:
+            sys_prompt, _, _, _ = custom_store.build_system_prompt(
+                workspace_root=req.workspace_root,
+                implementation_mode=req.implementation_mode,
+                active_plan=req.active_plan,
+            )
+            if sys_prompt:
+                if msgs and msgs[0].get("role") == "system":
+                    msgs[0]["content"] = f"{sys_prompt}\n\n{msgs[0].get('content', '')}"
+                else:
+                    msgs.insert(0, {"role": "system", "content": sys_prompt})
         if req.attachments and msgs:
             last = msgs[-1]
             text_ctx = []

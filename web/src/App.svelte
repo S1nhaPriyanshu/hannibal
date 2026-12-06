@@ -12,6 +12,8 @@
   import TerminalPane from './components/TerminalPane.svelte';
   import GuideModal from './components/GuideModal.svelte';
   import GlossaryReference from './components/GlossaryReference.svelte';
+  import RulesSkillsPane from './components/RulesSkillsPane.svelte';
+  import ImplementPane from './components/ImplementPane.svelte';
   import {
     playArcadeThump,
     playMechanicalClick,
@@ -40,6 +42,18 @@
   let downloadJobs = $state([]);
   let includeMmproj = $state(false);
   let runtimeInstall = $state({ status: 'idle', error: null, path: null });
+
+  // Customizations & External-Planner -> Local-Executor
+  let customItems = $state([]);
+  let activeRulesCount = $state(0);
+  let activeSkillsCount = $state(0);
+  let customTokens = $state(0);
+  let implementationMode = $state(false);
+  let planText = $state('');
+  let planSteps = $state([]);
+  let proposedFiles = $state([]);
+  let shellCommands = $state([]);
+  let pendingPrompt = $state(null);
 
   // Chat & Workspace
   let chats = $state([]);
@@ -116,6 +130,7 @@
       if (statusRes.ok) serverStatus = await statusRes.json();
       if (chatsRes.ok) chats = await chatsRes.json();
       if (dlRes.ok) downloadJobs = (await dlRes.json()).jobs || [];
+      await refreshCustomizations();
     } catch (e) {
       errorMsg = String(e);
     }
@@ -251,6 +266,170 @@
     });
   }
 
+  async function refreshCustomizations() {
+    const q = workspaceRoot ? `?workspace=${encodeURIComponent(workspaceRoot)}` : '';
+    const res = await fetch(`/api/customizations${q}`);
+    if (res.ok) {
+      const d = await res.json();
+      customItems = d.items || [];
+      activeRulesCount = d.active_rules || 0;
+      activeSkillsCount = d.active_skills || 0;
+      customTokens = d.estimated_tokens || 0;
+    }
+  }
+
+  async function toggleCustomization(id, kind, enabled) {
+    playMechanicalClick();
+    await fetch('/api/customizations/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, kind, enabled }),
+    });
+    await refreshCustomizations();
+  }
+
+  async function saveCustomization(payload) {
+    playArcadeThump();
+    const res = await fetch('/api/customizations/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, workspace_root: workspaceRoot || null }),
+    });
+    if (res.ok) {
+      await refreshCustomizations();
+      playSuccessChime();
+    } else {
+      errorMsg = (await res.json()).detail || 'Failed to save customization';
+      playThrashBuzz();
+    }
+  }
+
+  async function deleteCustomization(path) {
+    playMechanicalClick();
+    await fetch('/api/customizations/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, workspace_root: workspaceRoot || null }),
+    });
+    await refreshCustomizations();
+  }
+
+  async function installExecutorPreset() {
+    playArcadeThump();
+    const res = await fetch('/api/customizations/install-executor-preset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        scope: workspaceRoot ? 'workspace' : 'global',
+        workspace_root: workspaceRoot || null,
+      }),
+    });
+    if (res.ok) {
+      await refreshCustomizations();
+      playSuccessChime();
+    }
+  }
+
+  function extractProposedFromText(text) {
+    const files = [];
+    const cmds = [];
+    const fenceRe = /```([^\n`]*)\n([\s\S]*?)```/g;
+    let m;
+    while ((m = fenceRe.exec(text)) !== null) {
+      const info = m[1].trim();
+      let body = m[2];
+      let lang = '';
+      let relPath = '';
+      if (info) {
+        if (info.includes(':') && !info.startsWith('http:') && !info.startsWith('https:')) {
+          const [l, p] = info.split(':', 2);
+          lang = l.trim();
+          relPath = p.trim();
+        } else {
+          const toks = info.split(/\s+/);
+          if (toks.length >= 2) {
+            lang = toks[0].trim();
+            relPath = toks[1].trim();
+          } else if (toks.length === 1) {
+            if (toks[0].includes('/') || toks[0].includes('.')) relPath = toks[0];
+            else lang = toks[0];
+          }
+        }
+      }
+      if (!relPath) {
+        const lines = body.split('\n');
+        const fm = lines[0]?.match(/^\s*(?:#|\/\/|--|<!--)\s*file:\s*([^\s>]+)(?:\s*-->)?\s*$/i);
+        if (fm) {
+          relPath = fm[1].trim();
+          body = lines.slice(1).join('\n');
+        }
+      }
+      if (relPath) {
+        files.push({ path: relPath.replace(/^\.\//, ''), language: lang || 'text', content: body.replace(/\n+$/, '') + '\n' });
+      } else if (['bash', 'sh', 'shell', 'zsh'].includes(lang.toLowerCase()) && body.trim()) {
+        cmds.push(body.trim());
+      }
+    }
+    proposedFiles = files;
+    shellCommands = cmds;
+  }
+
+  function executePlanStep(step) {
+    implementationMode = true;
+    const bodyPart = step.body ? `\n\nDetails:\n${step.body}` : '';
+    pendingPrompt = `Implement this step from the active plan:\n- ${step.title}${bodyPart}\n\nOutput complete updated files in fenced code blocks with their relative paths.`;
+  }
+
+  async function applyProposedFile(file) {
+    if (!workspaceRoot) return;
+    playArcadeThump();
+    const res = await fetch('/api/workspace/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ root: workspaceRoot, rel_path: file.path, content: file.content }),
+    });
+    if (res.ok) {
+      playSuccessChime();
+      await loadWorkspace(workspaceRoot);
+    } else {
+      errorMsg = (await res.json()).detail || 'Failed to apply file';
+      playThrashBuzz();
+    }
+  }
+
+  async function runTerminalCommand(cmd) {
+    showTerminal = true;
+    playMechanicalClick();
+    const res = await fetch('/api/terminal/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command: cmd }),
+    });
+    if (!res.ok) {
+      errorMsg = (await res.json()).detail || 'Terminal not ready';
+      playThrashBuzz();
+    }
+  }
+
+  async function copyPlannerHandoff() {
+    const activeRules = customItems.filter((it) => it.kind === 'rule' && it.enabled).map((it) => it.name);
+    const res = await fetch('/api/plan/handoff', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        workspace_root: workspaceRoot || null,
+        plan_text: planText,
+        steps: planSteps,
+        rules_summary: activeRules,
+      }),
+    });
+    if (res.ok) {
+      const md = (await res.json()).markdown;
+      await navigator.clipboard.writeText(md);
+      playSuccessChime();
+    }
+  }
+
   async function loadWorkspace(dirPath) {
     if (!dirPath.trim()) return;
     playMechanicalClick();
@@ -263,6 +442,7 @@
       const data = await res.json();
       workspaceRoot = data.root;
       workspaceTree = data.tree || [];
+      await refreshCustomizations();
     } else {
       errorMsg = (await res.json()).detail || 'Failed to open workspace';
     }
@@ -581,11 +761,18 @@
       <ChatCanvas
         bind:messages={chatMessages}
         bind:attachments={chatAttachments}
+        bind:implementationMode={implementationMode}
+        bind:pendingPrompt={pendingPrompt}
         serverRunning={Boolean(serverStatus?.running)}
         serverHealthy={Boolean(serverStatus?.healthy)}
         activeModel={serverStatus?.active_model}
+        {workspaceRoot}
+        activePlan={planText}
+        {activeRulesCount}
+        {activeSkillsCount}
         onSaveChat={saveCurrentChat}
         onSlashCommand={handleSlash}
+        onAssistantDone={extractProposedFromText}
         onRequestAttachTerminal={async () => {
           const r = await fetch('/api/terminal/recent');
           if (r.ok) {
@@ -603,6 +790,11 @@
             chatAttachments = [...chatAttachments, att];
             playSuccessChime();
           }}
+          onFixError={(att) => {
+            chatAttachments = [...chatAttachments, att];
+            implementationMode = true;
+            pendingPrompt = 'Fix the error shown in the attached terminal output and provide the updated file.';
+          }}
         />
       {/if}
     </div>
@@ -615,6 +807,12 @@
           </button>
           <button class="btn-keycap sm" class:active={missionTab === 'orchestrator'} onclick={() => (missionTab = 'orchestrator')} title="Monitor running llama-server status, memory faults, and logs">
             Orchestrator
+          </button>
+          <button class="btn-keycap sm" class:active={missionTab === 'rules'} onclick={() => (missionTab = 'rules')} title="Manage Rules and Skills that guide the local model">
+            Rules &amp; Skills
+          </button>
+          <button class="btn-keycap sm" class:active={missionTab === 'implement'} onclick={() => (missionTab = 'implement')} title="Paste external Claude/Gemini plans, review diffs, and apply edits">
+            Implement{proposedFiles.length ? ` (${proposedFiles.length})` : ''}
           </button>
           <button class="btn-keycap sm" class:active={missionTab === 'preview'} onclick={() => (missionTab = 'preview')} title="Preview files or images clicked in Workspace">
             Preview
@@ -804,6 +1002,30 @@
               <div>No server logs yet.</div>
             {/if}
           </div>
+        {:else if missionTab === 'rules'}
+          <RulesSkillsPane
+            items={customItems}
+            estimatedTokens={customTokens}
+            {workspaceRoot}
+            onRefresh={refreshCustomizations}
+            onToggle={toggleCustomization}
+            onSave={saveCustomization}
+            onDelete={deleteCustomization}
+            onInstallExecutorPreset={installExecutorPreset}
+          />
+        {:else if missionTab === 'implement'}
+          <ImplementPane
+            {workspaceRoot}
+            bind:planText={planText}
+            bind:steps={planSteps}
+            {proposedFiles}
+            {shellCommands}
+            serverReady={Boolean(serverStatus?.running && serverStatus?.healthy)}
+            onExecuteStep={executePlanStep}
+            onApplyFile={applyProposedFile}
+            onRunCommand={runTerminalCommand}
+            onCopyHandoff={copyPlannerHandoff}
+          />
         {:else if missionTab === 'preview'}
           {#if previewData}
             <div class="recessed-box">

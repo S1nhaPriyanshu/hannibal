@@ -5,7 +5,7 @@
   import '@xterm/xterm/css/xterm.css';
   import { playMechanicalClick } from '../lib/sfx.js';
 
-  let { cwd = '', onSendToChat = () => {} } = $props();
+  let { cwd = '', onSendToChat = () => {}, onFixError = () => {} } = $props();
 
   let container = $state(null);
   let term = null;
@@ -31,6 +31,17 @@
         term.write(ev.data);
       }
     };
+  }
+
+  async function fixErrorInChat() {
+    playMechanicalClick();
+    const res = await fetch('/api/terminal/recent');
+    if (res.ok) {
+      const data = await res.json();
+      if (data.output) {
+        onFixError({ name: 'terminal.log', kind: 'text', content: data.output });
+      }
+    }
   }
 
   async function sendRecentToChat() {
@@ -87,6 +98,7 @@
   <div class="term-bar">
     <span class="term-title">Integrated Terminal</span>
     <div class="row">
+      <button class="btn-keycap sm" onclick={fixErrorInChat} title="Attach terminal output and ask the local model to fix the error">Fix Error → Chat</button>
       <button class="btn-keycap sm" onclick={sendRecentToChat}>@terminal → Chat</button>
       <button class="btn-keycap sm" onclick={connect}>Reconnect</button>
     </div>

@@ -97,6 +97,16 @@
           badge: 'Pane',
           desc: 'Displays code, text, or images clicked in the Workspace Explorer.',
         },
+        {
+          term: 'Rules & Skills Tab',
+          badge: 'Pane',
+          desc: 'Add Antigravity-compatible Rules (always-on guidelines like AGENTS.md) and Skills (on-demand SKILL.md workflows) that the local model follows.',
+        },
+        {
+          term: 'Implement Tab (External Planner -> Local Executor)',
+          badge: 'Pane',
+          desc: 'Paste a plan from Claude or Gemini, parse it into a checklist, run steps locally, preview unified Diffs, Apply edits to your workspace, Run commands in Terminal, or Copy Handoff back to your planner.',
+        },
       ],
     },
     {
