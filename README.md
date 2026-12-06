@@ -1,5 +1,9 @@
 # Hannibal (`hannibal-moe`)
 
+[![CI](https://github.com/S1nhaPriyanshu/hannibal/actions/workflows/ci.yml/badge.svg)](https://github.com/S1nhaPriyanshu/hannibal/actions/workflows/ci.yml)
+![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-c5a059?style=flat-square&logo=python&logoColor=16130f)
+![License: MIT](https://img.shields.io/badge/License-MIT-7d8f69?style=flat-square)
+
 **Hannibal** is a universal, hardware-adaptive Mixture-of-Experts (MoE) GGUF inspector, memory-budget solver, closed-loop auto-tuner, and `llama.cpp` orchestrator for consumer GPUs (6 GB, 8 GB, 12 GB, 16 GB, and multi-GPU rigs).
 
 ## Key Capabilities
@@ -53,6 +57,16 @@ hannibal ui
 - [Solver & KV-Cache Math](docs/SOLVER_AND_KV.md)
 - [Proxy, Auto-Tuner & MCP](docs/PROXY_AUTOTUNE_MCP.md)
 - [Design System](docs/DESIGN_SYSTEM.md)
+
+## Verification
+
+```bash
+pip install -e ".[dev]"
+ruff check src tests
+pytest -q
+```
+
+Offline suite passes locally (`63 passed, 1 skipped` — the remaining test is `@pytest.mark.network` and runs with `--run-network`).
 
 ## License
 MIT — see [LICENSE](LICENSE).

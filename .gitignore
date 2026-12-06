@@ -12,3 +12,6 @@ build/
 .coverage
 htmlcov/
 web/node_modules/
+.env
+.env.*
+!.env.example
