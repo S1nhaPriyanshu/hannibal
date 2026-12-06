@@ -5,6 +5,7 @@
     messages = $bindable([]),
     attachments = $bindable([]),
     serverRunning = false,
+    serverHealthy = false,
     activeModel = null,
     onSaveChat = () => {},
     onSlashCommand = () => {},
@@ -148,6 +149,8 @@
 
 <section
   class="chat-canvas switchboard-panel"
+  role="region"
+  aria-label="Chat dropzone"
   ondragover={(e) => e.preventDefault()}
   ondrop={handleDrop}
 >
@@ -155,7 +158,13 @@
     <div>
       <span class="chat-title">Agent Chatbox</span>
       <span class="chat-sub">
-        {serverRunning ? `Connected: ${activeModel}` : 'Server offline — launch a model from Mission Control'}
+        {#if serverRunning && serverHealthy}
+          <span class="st-ready">READY: {activeModel}</span>
+        {:else if serverRunning}
+          <span class="st-loading">LOADING MODEL...</span>
+        {:else}
+          OFFLINE — launch a model from Mission Control
+        {/if}
       </span>
     </div>
     {#if lastTokS !== null}
@@ -244,7 +253,13 @@
     {#if streaming}
       <button class="btn-keycap" onclick={stopStream}>Stop</button>
     {:else}
-      <button class="btn-arcade" onclick={sendMessage}>Send</button>
+      <button
+        class="btn-arcade"
+        onclick={sendMessage}
+        disabled={serverRunning && !serverHealthy}
+      >
+        Send
+      </button>
     {/if}
   </div>
 </section>
@@ -254,6 +269,8 @@
   .chat-head { display: flex; justify-content: space-between; align-items: center; padding: 0.55rem 0.9rem; background: var(--panel-recessed); border-bottom: 1px solid var(--brass-dark); }
   .chat-title { font-family: var(--font-display); font-size: 1.1rem; color: var(--brass); font-weight: 700; margin-right: 0.6rem; }
   .chat-sub { font-size: 0.82rem; color: var(--parchment-dim); }
+  .st-ready { color: var(--mint); font-weight: 700; }
+  .st-loading { color: var(--tangerine); font-weight: 700; }
   .tok-badge { font-family: var(--font-crt); font-size: 1.05rem; color: var(--mint); background: #070c0a; border: 1px solid var(--brass-dark); padding: 0.1rem 0.5rem; border-radius: 4px; }
   .chat-scroll { flex: 1; overflow-y: auto; padding: 0.9rem; display: flex; flex-direction: column; gap: 0.75rem; }
   .chat-empty { margin: auto; text-align: center; color: var(--parchment-dim); max-width: 420px; }

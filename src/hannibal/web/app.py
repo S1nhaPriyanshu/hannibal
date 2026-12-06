@@ -45,6 +45,7 @@ class InspectRequest(BaseModel):
 
     ref: str
     quant: str | None = None
+    mmproj: str | None = None
     ctx: int = 8192
     ctk: str = "f16"
     ctv: str = "f16"
@@ -56,6 +57,7 @@ class PlanRequest(BaseModel):
 
     ref: str
     quant: str | None = None
+    mmproj: str | None = None
     ctx: int = 8192
     ctk: str = "q8_0"
     ctv: str = "q8_0"
@@ -168,7 +170,14 @@ def create_web_app(supervisor: LlamaSupervisor | None = None) -> FastAPI:
             return JSONResponse({"listing": listing.model_dump(), "list_ms": list_ms})
 
         assert hdr is not None
-        geom = build_geometry(hdr, quant_hint=req.quant or "")
+        proj_hdr = None
+        if req.mmproj:
+            try:
+                proj_hdr, _, _, _, _ = _load_header_for_ref(req.mmproj, no_cache=req.no_cache)
+            except Exception:  # noqa: BLE001
+                proj_hdr = None
+
+        geom = build_geometry(hdr, projector=proj_hdr, quant_hint=req.quant or "")
         kv = kv_cache_bytes(geom, ctx=req.ctx, cache_type_k=req.ctk, cache_type_v=req.ctv)
         return JSONResponse(
             {
@@ -197,7 +206,14 @@ def create_web_app(supervisor: LlamaSupervisor | None = None) -> FastAPI:
                 detail="Select a quant before running the solver.",
             )
 
-        geom = build_geometry(hdr, quant_hint=req.quant or "")
+        proj_hdr = None
+        if req.mmproj:
+            try:
+                proj_hdr, _, _, _, _ = _load_header_for_ref(req.mmproj, no_cache=req.no_cache)
+            except Exception:  # noqa: BLE001
+                proj_hdr = None
+
+        geom = build_geometry(hdr, projector=proj_hdr, quant_hint=req.quant or "")
         profile = probe_system(run_bench=False)
         opts = SolverOptions(
             ctx=req.ctx,
@@ -405,6 +421,11 @@ def create_web_app(supervisor: LlamaSupervisor | None = None) -> FastAPI:
                     "No llama-server is running. "
                     "Launch a model from the Switchboard or Orchestrator first."
                 ),
+            )
+        if not st.healthy:
+            raise HTTPException(
+                status_code=503,
+                detail="Model is still loading into GPU/RAM — wait until status turns READY.",
             )
 
         msgs = [dict(m) for m in req.messages]

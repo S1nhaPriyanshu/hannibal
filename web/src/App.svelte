@@ -118,7 +118,7 @@
         if (stRes.ok) serverStatus = await stRes.json();
         if (lgRes.ok) serverLogs = (await lgRes.json()).lines || [];
       }
-    }, 2500);
+    }, 1200);
     return () => clearInterval(timer);
   });
 
@@ -249,6 +249,7 @@
         body: JSON.stringify({
           ref: refInput,
           quant: selectedQuant || null,
+          mmproj: selectedMmproj,
           ctx,
           ctk: kvType,
           ctv: kvType,
@@ -435,6 +436,7 @@
         bind:messages={chatMessages}
         bind:attachments={chatAttachments}
         serverRunning={Boolean(serverStatus?.running)}
+        serverHealthy={Boolean(serverStatus?.healthy)}
         activeModel={serverStatus?.active_model}
         onSaveChat={saveCurrentChat}
         onSlashCommand={handleSlash}
@@ -510,12 +512,20 @@
                   <span class="group-lbl">{geometry.arch} · {geometry.n_layers}L</span>
                   <Odometer value={cand.roofline.decode_tok_s} unit="tok/s" />
                 </div>
+                <div class="row between">
+                  <span class="group-lbl">RAM ({cand.ram_budget.verdict.toUpperCase()})</span>
+                  <small>{cand.ram_budget.required_mib} / {cand.ram_budget.available_mib} MiB</small>
+                </div>
                 <LedVuMeter
                   used={cand.ram_budget.required_mib}
                   total={cand.ram_budget.available_mib}
                   verdict={cand.ram_budget.verdict}
                 />
                 {#each cand.gpu_allocations as g}
+                  <div class="row between">
+                    <span class="group-lbl">GPU {g.index} VRAM</span>
+                    <small>{g.used_vram_mib} / {g.usable_mib} MiB</small>
+                  </div>
                   <LedVuMeter used={g.used_vram_mib} total={g.usable_mib} verdict={g.headroom_mib < 0 ? 'thrash' : 'fit'} />
                 {/each}
               </div>
@@ -602,6 +612,7 @@
   .workbench { flex: 1; display: flex; gap: 0.5rem; min-height: 0; }
   .center-pane { flex: 1; display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; min-height: 0; }
   .mission-pane { width: 390px; flex-shrink: 0; padding: 0.75rem; display: flex; flex-direction: column; gap: 0.65rem; overflow-y: auto; height: calc(100vh - 82px); }
+  .mission-pane > * { flex-shrink: 0; }
   .row { display: flex; gap: 0.45rem; flex-wrap: wrap; align-items: center; }
   .between { justify-content: space-between; }
   .sm { padding: 0.22rem 0.5rem; font-size: 0.74rem; }
@@ -613,7 +624,8 @@
   .quants-list { display: flex; flex-wrap: wrap; gap: 0.35rem; }
   .recessed-box { background: var(--panel-recessed); border: 1.5px solid var(--brass-dark); padding: 0.55rem 0.7rem; border-radius: 5px; display: flex; flex-direction: column; gap: 0.4rem; }
   .group-lbl { font-family: var(--font-pixel); font-size: 0.74rem; color: var(--brass); }
-  .cmd-box { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.45rem 0.65rem; font-size: 0.9rem; overflow-x: auto; }
+  .cmd-box { display: flex; flex-direction: column; align-items: stretch; gap: 0.55rem; padding: 0.65rem 0.75rem; font-size: 0.88rem; }
+  .cmd-box code { white-space: pre-wrap; word-break: break-word; line-height: 1.35; }
   .shelf { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 0.35rem; }
   .loupe { flex-direction: row; justify-content: space-between; font-size: 0.82rem; }
   .logs-box { flex: 1; padding: 0.55rem; font-size: 0.85rem; overflow-y: auto; max-height: 420px; }

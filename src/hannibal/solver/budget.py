@@ -67,8 +67,10 @@ def compute_fixed_vram_mib(
     proj_mib = (geom.projector_bytes / MIB) if options.offload_mmproj else 0.0
     if options.compute_scratch_mib is not None:
         scratch_mib = float(options.compute_scratch_mib)
+    elif geom.is_moe:
+        scratch_mib = max(640.0, min(1280.0, 0.15 * non_expert_mib + 450.0))
     else:
-        scratch_mib = max(256.0, min(1024.0, 0.05 * non_expert_mib + 256.0))
+        scratch_mib = max(384.0, min(1024.0, 0.10 * non_expert_mib + 256.0))
     return non_expert_mib + kv_mib + proj_mib + scratch_mib
 
 

@@ -36,6 +36,8 @@ _DEFAULT_CAPS: dict[str, bool] = {
     "tensor_split": True,
     "flash_attn": True,
     "cache_type_k": True,
+    "no_mmproj_offload": True,
+    "no_op_offload": True,
 }
 
 
@@ -55,6 +57,10 @@ def _common_cli_args(
         options.cache_type_v,
         "-t",
         str(threads),
+        "-b",
+        "1024",
+        "-ub",
+        str(options.ubatch),
     ]
     if options.flash_attn and caps.get("flash_attn", True):
         args.extend(["-fa", "on"])
@@ -149,6 +155,26 @@ def solve(
     ts_arg = shares if n_gpus > 1 else None
 
     fixed_vram_mib = compute_fixed_vram_mib(geom, kv, opts)
+    proj_ram_mib = 0.0
+    extra_runtime_flags: list[str] = []
+    if (
+        geom.projector_bytes > 0
+        and opts.offload_mmproj
+        and total_usable_vram <= 10240
+        and caps.get("no_mmproj_offload", False)
+    ):
+        proj_ram_mib = geom.projector_bytes / MIB
+        fixed_vram_mib = max(0.0, fixed_vram_mib - proj_ram_mib)
+        extra_runtime_flags.append("--no-mmproj-offload")
+        notes.append(
+            f"Keeping multimodal projector ({proj_ram_mib:.0f} MiB) on CPU (--no-mmproj-offload) "
+            "to preserve VRAM."
+        )
+
+    hybrid_extra_flags = list(extra_runtime_flags)
+    if geom.is_moe and total_usable_vram <= 8192 and caps.get("no_op_offload", False):
+        hybrid_extra_flags.append("--no-op-offload")
+
     total_experts_mib = geom.expert_total / MIB
     active_decode_bytes = compute_active_decode_set_bytes(geom)
     active_decode_mib = round(active_decode_bytes / MIB, 1)
@@ -158,7 +184,8 @@ def solve(
     )
 
     candidates: list[CandidatePlan] = []
-    common_args = _common_cli_args(opts, threads, caps, ts_arg, margins)
+    common_args = [*_common_cli_args(opts, threads, caps, ts_arg, margins), *extra_runtime_flags]
+    hybrid_args = [*_common_cli_args(opts, threads, caps, ts_arg, margins), *hybrid_extra_flags]
 
     # 1. Full GPU
     if n_gpus > 0:
@@ -214,11 +241,16 @@ def solve(
         a_allocs = _build_gpu_allocations(
             profile, margins, usable_mibs, shares, fixed_vram_mib, gpu_exp_mib
         )
-        a_ram = evaluate_ram_budget(profile.memory, cpu_exp_mib, opts.ram_overhead_mib)
+        a_ram = evaluate_ram_budget(
+            profile.memory,
+            cpu_exp_mib,
+            opts.ram_overhead_mib,
+            non_expert_ram_mib=proj_ram_mib,
+        )
         a_feasible = all(a.headroom_mib >= 0 for a in a_allocs) and a_ram.verdict != "thrash"
 
         if caps.get("n_cpu_moe", False):
-            a_args = ["-ncmoe", str(best_n), *common_args]
+            a_args = ["-ncmoe", str(best_n), *hybrid_args]
             a_roof = estimate_roofline(
                 geom, kv, profile, "layer_split", best_n, None, a_ram.verdict
             )
@@ -283,14 +315,19 @@ def solve(
         b_allocs = _build_gpu_allocations(
             profile, margins, usable_mibs, shares, fixed_vram_mib, 0.0, cache_mib=x_max
         )
-        b_ram = evaluate_ram_budget(profile.memory, total_experts_mib, opts.ram_overhead_mib)
+        b_ram = evaluate_ram_budget(
+            profile.memory,
+            total_experts_mib,
+            opts.ram_overhead_mib,
+            non_expert_ram_mib=proj_ram_mib,
+        )
         b_feasible = (
             x_max >= 64
             and all(a.headroom_mib >= 0 for a in b_allocs)
             and b_ram.verdict != "thrash"
         )
         share_val = 0.0 if caps.get("moe_cache_cpu_share", False) else None
-        b_args = ["--cpu-moe", "--moe-cache-mib", str(x_max), *common_args]
+        b_args = ["--cpu-moe", "--moe-cache-mib", str(x_max), *hybrid_args]
         if share_val is not None:
             b_args = ["--moe-cache-cpu-share", str(share_val), *b_args]
         b_roof = estimate_roofline(

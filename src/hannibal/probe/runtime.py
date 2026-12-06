@@ -25,6 +25,8 @@ _CAPABILITY_FLAGS: dict[str, tuple[str, ...]] = {
     "cache_type_k": ("--cache-type-k", "-ctk"),
     "swa_full": ("--swa-full",),
     "no_mmap": ("--no-mmap",),
+    "no_mmproj_offload": ("--no-mmproj-offload",),
+    "no_op_offload": ("--no-op-offload",),
     "mlock": ("--mlock",),
     "list_devices": ("--list-devices",),
 }
