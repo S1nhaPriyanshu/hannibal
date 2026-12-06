@@ -1,7 +1,7 @@
 <script>
   import { playDialTick } from '../lib/sfx.js';
 
-  let { label = '', options = [], value = $bindable() } = $props();
+  let { label = '', options = [], value = $bindable(), tooltip = '' } = $props();
 
   let currentIndex = $derived(
     Math.max(
@@ -29,14 +29,14 @@
   }
 </script>
 
-<div class="dial-unit">
+<div class="dial-unit" title={tooltip}>
   <span class="dial-label">{label}</span>
   <button
     type="button"
     class="dial-knob"
     onclick={() => step(1)}
     onwheel={onWheel}
-    title="Click or scroll to rotate"
+    title={tooltip ? `${tooltip} (Click or scroll to adjust)` : 'Click or scroll to rotate'}
   >
     <span class="dial-ring"></span>
     <span class="dial-pointer" style="transform: rotate({angle}deg)">

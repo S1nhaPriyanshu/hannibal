@@ -14,7 +14,7 @@ Large AI models (especially **Mixture-of-Experts / MoE** models) are often too b
 
 ### Step 1: Open Guide & Check Your Engine
 1. Launch **Hannibal Studio** (`hannibal ui` or the standalone `hannibal` app).
-2. Click **Guide & Resources** in the top bar.
+2. Click **Guide & Resources** in the top bar (or open the docked **Guide** tab in **Mission Control** at any time to search what every button, dial, meter, and term means; you can also hover over any control for a quick tooltip).
 3. Under **1. Quick Start**, check the **System & Engine Readiness** box:
    - If it says **ENGINE READY**, you are ready to go.
    - If it says **ENGINE MISSING**, click **Install llama.cpp Engine** — Hannibal will download the official `llama.cpp` runtime automatically.

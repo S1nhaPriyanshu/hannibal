@@ -11,6 +11,7 @@
   import ChatCanvas from './components/ChatCanvas.svelte';
   import TerminalPane from './components/TerminalPane.svelte';
   import GuideModal from './components/GuideModal.svelte';
+  import GlossaryReference from './components/GlossaryReference.svelte';
   import {
     playArcadeThump,
     playMechanicalClick,
@@ -484,13 +485,13 @@
     </div>
 
     <div class="row">
-      <button class="btn-keycap" class:active={showSidebar} onclick={() => (showSidebar = !showSidebar)}>
+      <button class="btn-keycap" class:active={showSidebar} onclick={() => (showSidebar = !showSidebar)} title="Show or hide Conversations, Workspace, and My Models">
         Sidebar
       </button>
-      <button class="btn-keycap" class:active={showTerminal} onclick={() => (showTerminal = !showTerminal)}>
+      <button class="btn-keycap" class:active={showTerminal} onclick={() => (showTerminal = !showTerminal)} title="Show or hide the integrated terminal">
         Terminal
       </button>
-      <button class="btn-keycap" class:active={showMission} onclick={() => (showMission = !showMission)}>
+      <button class="btn-keycap" class:active={showMission} onclick={() => (showMission = !showMission)} title="Show or hide Switchboard, Orchestrator, Preview, and Guide">
         Mission Control
       </button>
       <button
@@ -500,10 +501,11 @@
           playMechanicalClick();
           showGuide = true;
         }}
+        title="Open Quick Start, Model Download Resources, Quant Cheat Sheet, and Glossary"
       >
         Guide &amp; Resources
       </button>
-      <button class="btn-keycap" onclick={toggleMute}>
+      <button class="btn-keycap" onclick={toggleMute} title="Toggle retro mechanical sound effects">
         {sfxMuted ? 'SFX: OFF' : 'SFX: ON'}
       </button>
       <div class="theme-dropdown">
@@ -514,6 +516,7 @@
             playMechanicalClick();
             themeMenuOpen = !themeMenuOpen;
           }}
+          title="Switch visual theme"
         >
           <span>{theme === 'cartographer' ? 'Cartographer' : 'Minimalist Dark'}</span>
           <span>▾</span>
@@ -607,14 +610,17 @@
     {#if showMission}
       <aside class="mission-pane switchboard-panel">
         <div class="row tabs">
-          <button class="btn-keycap sm" class:active={missionTab === 'switchboard'} onclick={() => (missionTab = 'switchboard')}>
+          <button class="btn-keycap sm" class:active={missionTab === 'switchboard'} onclick={() => (missionTab = 'switchboard')} title="Inspect GGUF models, plan GPU/RAM split, and download">
             Switchboard
           </button>
-          <button class="btn-keycap sm" class:active={missionTab === 'orchestrator'} onclick={() => (missionTab = 'orchestrator')}>
+          <button class="btn-keycap sm" class:active={missionTab === 'orchestrator'} onclick={() => (missionTab = 'orchestrator')} title="Monitor running llama-server status, memory faults, and logs">
             Orchestrator
           </button>
-          <button class="btn-keycap sm" class:active={missionTab === 'preview'} onclick={() => (missionTab = 'preview')}>
+          <button class="btn-keycap sm" class:active={missionTab === 'preview'} onclick={() => (missionTab = 'preview')} title="Preview files or images clicked in Workspace">
             Preview
+          </button>
+          <button class="btn-keycap sm" class:active={missionTab === 'guide'} onclick={() => (missionTab = 'guide')} title="Searchable guide for every tool, option, and AI term">
+            Guide
           </button>
         </div>
 
@@ -626,15 +632,30 @@
           <div class="row">
             <input class="grow" bind:value={refInput} placeholder="HF repo or local .gguf" />
             <input class="short" bind:value={quantInput} placeholder="Quant" />
-            <button class="btn-arcade sm-btn" onclick={() => runInspectAndPlan(quantInput)} disabled={loading}>
+            <button class="btn-arcade sm-btn" onclick={() => runInspectAndPlan(quantInput)} disabled={loading} title="Inspect model header and calculate GPU/RAM memory plan">
               {loading ? '...' : 'Plan'}
             </button>
           </div>
 
           <div class="dial-deck">
-            <RotaryDial label="Ctx" options={ctxOptions} bind:value={ctx} />
-            <RotaryDial label="Margin" options={marginOptions} bind:value={vramMargin} />
-            <RockerSwitch leftLabel="Split" rightLabel="LRU" bind:checked={useLruCache} />
+            <RotaryDial
+              label="Ctx"
+              options={ctxOptions}
+              bind:value={ctx}
+              tooltip="Context Window: how much conversation & attached text the model remembers at once"
+            />
+            <RotaryDial
+              label="Margin"
+              options={marginOptions}
+              bind:value={vramMargin}
+              tooltip="VRAM Safety Margin: GPU memory reserved for your OS & display (1024M recommended)"
+            />
+            <RockerSwitch
+              leftLabel="Split"
+              rightLabel="LRU"
+              bind:checked={useLruCache}
+              tooltip="MoE Strategy: Split (-ncmoe) places whole layers on GPU/CPU; LRU caches active experts in VRAM"
+            />
           </div>
 
           {#if listing}
@@ -707,7 +728,7 @@
                   <span class="group-lbl">{geometry.arch} · {geometry.n_layers}L</span>
                   <Odometer value={cand.roofline.decode_tok_s} unit="tok/s" />
                 </div>
-                <div class="row between">
+                <div class="row between" title="FIT (green) = comfortable, TIGHT (amber) = near limit, THRASH (red) = too large for RAM">
                   <span class="group-lbl">RAM ({cand.ram_budget.verdict.toUpperCase()})</span>
                   <small>{cand.ram_budget.required_mib} / {cand.ram_budget.available_mib} MiB</small>
                 </div>
@@ -772,7 +793,7 @@
             </div>
             {#if serverStatus?.running}
               <small>Model: {serverStatus.active_model} · Port: {serverStatus.backend_port} · Uptime: {serverStatus.uptime_s}s</small>
-              <small>majflt/s: {serverStatus.majflt_per_sec} (peak {serverStatus.peak_majflt_per_sec})</small>
+              <small title="Major page faults/sec: near 0 is healthy; high values mean RAM is full and swapping to disk">majflt/s: {serverStatus.majflt_per_sec} (peak {serverStatus.peak_majflt_per_sec})</small>
             {/if}
           </div>
           <div class="crt-strip logs-box">
@@ -796,6 +817,17 @@
           {:else}
             <p class="subtitle">Click any file in the Workspace Explorer to preview it.</p>
           {/if}
+        {:else if missionTab === 'guide'}
+          <div class="recessed-box">
+            <div class="row between">
+              <span class="group-lbl">Tools, Options &amp; Terms</span>
+              <button class="btn-arcade sm" onclick={() => (showGuide = true)}>
+                Setup &amp; Downloads
+              </button>
+            </div>
+            <small class="subtitle">Hover any button or dial for a quick tip, or search below.</small>
+          </div>
+          <GlossaryReference compact={true} />
         {/if}
       </aside>
     {/if}
@@ -843,7 +875,7 @@
   .mmproj-chk { font-size: 0.75rem; display: flex; align-items: center; gap: 0.3rem; color: var(--parchment-dim); }
   .dl-item { display: flex; flex-direction: column; gap: 0.25rem; border-top: 1px solid rgba(212, 175, 90, 0.18); padding-top: 0.35rem; }
   .dl-bar { height: 6px; background: #070d0b; border: 1px solid var(--brass-dark); border-radius: 3px; overflow: hidden; }
-  .dl-fill { height: 100%; background: var(--phosphor); transition: width 0.2s ease; }
+  .dl-fill { height: 100%; background: var(--mint); transition: width 0.2s ease; }
   .recessed-box { background: var(--panel-recessed); border: 1.5px solid var(--brass-dark); padding: 0.55rem 0.7rem; border-radius: 5px; display: flex; flex-direction: column; gap: 0.4rem; }
   .group-lbl { font-family: var(--font-pixel); font-size: 0.74rem; color: var(--brass); }
   .cmd-box { display: flex; flex-direction: column; align-items: stretch; gap: 0.55rem; padding: 0.65rem 0.75rem; font-size: 0.88rem; }

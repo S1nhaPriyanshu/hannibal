@@ -5,6 +5,7 @@
     leftLabel = 'A',
     rightLabel = 'B',
     checked = $bindable(false),
+    tooltip = '',
   } = $props();
 
   function toggle() {
@@ -18,6 +19,7 @@
   class="rocker-wrap"
   role="switch"
   aria-checked={checked}
+  title={tooltip}
   onclick={toggle}
 >
   <span class="side" class:lit={!checked}>

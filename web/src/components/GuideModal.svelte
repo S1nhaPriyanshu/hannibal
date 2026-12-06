@@ -1,5 +1,6 @@
 <script>
   import { playMechanicalClick } from '../lib/sfx.js';
+  import GlossaryReference from './GlossaryReference.svelte';
 
   let {
     open = false,
@@ -90,6 +91,9 @@
         </button>
         <button class="btn-keycap sm" class:active={tab === 'cheatsheet'} onclick={() => switchTab('cheatsheet')}>
           3. Quant Cheat Sheet
+        </button>
+        <button class="btn-keycap sm" class:active={tab === 'glossary'} onclick={() => switchTab('glossary')}>
+          4. Tools &amp; Glossary
         </button>
       </div>
 
@@ -225,6 +229,8 @@
             <p><strong>Green (FIT):</strong> Fits comfortably in memory. <strong>Amber (TIGHT):</strong> Fits, but close to the limit. <strong>Red (THRASH):</strong> Too large for your RAM — pick a smaller quant.</p>
             <p><strong>mmproj (Optional):</strong> Some models include a separate <code>mmproj-*.gguf</code> file. Check <em>Include Vision (mmproj)</em> before downloading if you want to send images in chat.</p>
           </div>
+        {:else if tab === 'glossary'}
+          <GlossaryReference />
         {/if}
       </div>
     </div>
@@ -272,9 +278,9 @@
   .res-row:first-child { border-top: 0; padding-top: 0; }
   .res-title { font-weight: 600; font-size: 0.88rem; color: var(--parchment); }
   .tag { font-family: var(--font-pixel); font-size: 0.72rem; color: var(--brass); margin-left: 0.35rem; }
-  .badge-ok { font-family: var(--font-pixel); font-size: 0.72rem; color: var(--phosphor); }
+  .badge-ok { font-family: var(--font-pixel); font-size: 0.72rem; color: var(--mint); }
   .badge-warn { font-family: var(--font-pixel); font-size: 0.72rem; color: var(--tangerine); }
-  .ok-txt { color: var(--phosphor); }
+  .ok-txt { color: var(--mint); }
   .err-txt { color: var(--crimson); }
   .sm { padding: 0.25rem 0.55rem; font-size: 0.76rem; }
   .sm-btn { padding: 0.32rem 0.68rem; font-size: 0.78rem; white-space: nowrap; }
